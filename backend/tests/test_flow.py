@@ -1,0 +1,253 @@
+"""Self-contained API-to-worker integration. Optional isolated PostgreSQL test database."""
+
+import io
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from uuid import uuid4
+from alembic import command
+from alembic.config import Config
+import pymupdf
+from openpyxl import load_workbook
+from fastapi.testclient import TestClient
+
+tmp = tempfile.TemporaryDirectory()
+os.environ["DATABASE_URL"] = os.getenv(
+    "NEWSPAPER_TEST_DB", "sqlite:///" + str(Path(tmp.name) / "test.sqlite")
+)
+os.environ.update(
+    LOCAL_ASSET_ROOT=str(Path(tmp.name) / "assets"), SIGNING_SECRET="test-" * 10, AI_BASE_URL=""
+)
+from app.api import app
+from app.bootstrap import create
+from app.worker import process
+from app.intelligence import Finding
+from app.db import engine, one, jobs, steps, rows
+from app import extract
+
+
+def pdf():
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((40, 60), "Example Books: order today at sales@example.org")
+    page = doc.new_page()
+    page.insert_text((40, 60), "The city council approved the water budget today.")
+    data = doc.tobytes()
+    doc.close()
+    return data
+
+
+class PipelineTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        command.upgrade(Config("alembic.ini"), "head")
+        cls.password = "local-test-password"
+        import sys
+        import asyncio
+
+        options = {"loop_factory": asyncio.SelectorEventLoop} if sys.platform == "win32" else {}
+        cls.client = cls.enterClassContext(TestClient(app, backend_options=options))
+        cls.oid = create("Sample News", str(uuid4()) + "@local", cls.password)
+        from app.db import members, users
+
+        with engine.connect() as c:
+            member = one(c, members, members.c.org_id == cls.oid)
+            email = one(c, users, users.c.id == member["user_id"])["email"]
+        cls.headers = cls.login(email, cls.oid)
+
+    @classmethod
+    def tearDownClass(cls):
+        engine.dispose()
+
+    @classmethod
+    def login(cls, email, oid):
+        r = cls.client.post(
+            "/api/auth/login", json=dict(email=email, password=cls.password, organization_id=oid)
+        )
+        assert r.status_code == 200, r.text
+        return {"Authorization": "Bearer " + r.json()["access_token"]}
+
+    def req(self, method, url, **kw):
+        r = self.client.request(method, "/api/" + url, headers=kw.pop("headers", self.headers), **kw)
+        self.assertLess(r.status_code, 400, r.text[:300] if r.status_code >= 400 else "")
+        return r
+
+    def upload(self, data):
+        return self.req(
+            "POST",
+            "newspapers/upload",
+            files={"file": ("paper.pdf", data, "application/pdf")},
+            data={"name": "Example Daily", "publication_date": "2026-10-15"},
+        ).json()
+
+    def test_upload_review_export(self):
+        data = pdf()
+        intake = self.upload(data)
+        self.assertEqual(intake, self.upload(data))
+        pid, jid = intake["newspaper_id"], intake["job_id"]
+        actual = extract.intelligence.classify
+        calls = []
+
+        def fail_once(regions):
+            calls.append(1)
+            if len(calls) == 2:
+                raise ValueError("Test provider unavailable")
+            return actual(regions)
+
+        with patch("app.intelligence.classify", side_effect=fail_once):
+            process.run(jid)
+        state = self.req("GET", "jobs/" + jid).json()
+        self.assertEqual((state["status"], state["done"]), ("failed", 1), state)
+        self.req("POST", "jobs/" + jid + "/retry")
+        process.run(jid)
+        process.run(jid)
+        state = self.req("GET", "jobs/" + jid).json()
+        self.assertEqual((state["status"], state["done"]), ("completed", 2), state)
+        pages = self.req("GET", f"newspapers/{pid}/pages").json()
+        self.assertEqual(len(pages), 2)
+        tasks = self.req("GET", "review-tasks").json()
+        for page in pages:
+            block = self.req("GET", f"pages/{page['id']}/blocks").json()["blocks"][0]
+            self.assertEqual(page["method"], "native")
+            task = next(t for t in tasks if t["entity_id"] == block["id"])
+            if page["number"] == 1:
+                f = dict(
+                    blocks=[0],
+                    category="advertisement",
+                    headline="Order today",
+                    advertiser="Example Books",
+                    ad_type="display",
+                    contacts=[dict(kind="email", value="sales@example.org")],
+                    confidence=1,
+                )
+            else:
+                f = dict(
+                    blocks=[0],
+                    category="important_news",
+                    headline="Water budget approved",
+                    reason="City water funding",
+                    score=80,
+                    confidence=1,
+                )
+            self.req("PATCH", "review-tasks/" + task["id"], json={"finding": f})
+        ads = self.req("GET", "advertisements?newspaper_id=" + pid).json()
+        self.assertEqual(self.req("GET", f"newspapers/{pid}/categories").json(), {
+            "regular_news": 0, "important_news": 1, "advertisement": 1,
+            "editorial": 0, "sponsored": 0,
+        })
+        self.assertEqual(len(ads), 1)
+        co = self.req("GET", "companies/" + ads[0]["company_id"]).json()
+        second = self.req("POST", "companies", json={"name": "Parent Books"}).json()["id"]
+        merge = self.req("POST", "companies/" + co["id"] + "/merge", json={"target_id": second}).json()
+        self.assertEqual(
+            self.req("GET", "companies/" + second).json()["advertisements"][0]["id"], ads[0]["id"]
+        )
+        self.req("POST", "company-merges/" + merge["merge_id"] + "/undo")
+        self.assertEqual(
+            self.req("GET", "companies/" + co["id"]).json()["contacts"][0]["ad_id"], ads[0]["id"]
+        )
+        ev = self.req("GET", "evidence/" + co["contacts"][0]["id"]).json()
+        self.assertEqual(ev[0]["quote"], "sales@example.org")
+        r = self.req("POST", "reports/export", json={"newspaper_ids": [pid]}).json()
+        process.run(r["job_id"])
+        report = self.req("GET", "reports/" + r["export_id"] + "/download")
+        wb = load_workbook(io.BytesIO(report.content))
+        self.assertEqual(len(wb.sheetnames), 8)
+        for sheet, count in {
+            "Overview": 1,
+            "Important News": 1,
+            "Advertisement Details": 1,
+            "Page Analysis": 2,
+            "Company Directory": 1,
+            "All News": 1,
+        }.items():
+            self.assertEqual(wb[sheet].max_row, count + 1)
+        other = str(uuid4()) + "@local"
+        oid = create("Other newsroom", other, self.password)
+        headers = self.login(other, oid)
+        for path in [
+            f"newspapers/{pid}/categories",
+            "newspapers/" + pid,
+            "jobs/" + jid,
+            "assets/" + ads[0]["crop_id"],
+            "companies/" + co["id"],
+            "reports/" + r["export_id"] + "/download",
+        ]:
+            self.assertEqual(self.client.get("/api/" + path, headers=headers).status_code, 404)
+
+    def test_scheduled_authorized_source(self):
+        from app.worker import schedule
+
+        data = pdf()
+        source = self.req(
+            "POST",
+            "sources",
+            json={
+                "name": "Authorized daily",
+                "url": "https://news.example/daily.pdf",
+                "interval_hours": 24,
+            },
+        ).json()
+        schedule.run()
+        history = self.req("GET", "sources/" + source["id"] + "/runs").json()
+        self.assertEqual(len(history), 1)
+        with patch("app.ingest.fetch_url", return_value=data):
+            process.run(history[0]["id"])
+        self.assertEqual(self.req("GET", "jobs/" + history[0]["id"]).json()["status"], "completed")
+        self.req("PATCH", "sources/" + source["id"], json={"enabled": False})
+        schedule.run()
+        self.assertEqual(len(self.req("GET", "sources/" + source["id"] + "/runs").json()), 1)
+
+    def test_viewer_permissions(self):
+        email = str(uuid4()) + "@local"
+        self.req("POST", "users", json={"email": email, "password": self.password, "role": "viewer"})
+        viewer = self.login(email, self.oid)
+        self.req("GET", "newspapers", headers=viewer)
+        self.assertEqual(self.req("GET", "me/uploads", headers=viewer).json()["items"], [])
+        self.assertEqual(
+            self.client.post("/api/companies", headers=viewer, json={"name": "Viewer edit"}).status_code,
+            403,
+        )
+
+    def test_personal_upload_history(self):
+        data = pdf()
+        paper = self.upload(data)["newspaper_id"]
+        email = str(uuid4()) + "@local"
+        self.req("POST", "users", json={"email": email, "password": self.password, "role": "analyst"})
+        other = self.login(email, self.oid)
+        self.assertEqual(self.req("GET", "me/uploads", headers=other).json()["items"], [])
+        for title in ("Morning edition", "Reading copy"):
+            result = self.req("POST", "newspapers/upload", headers=other,
+                              files={"file": ("paper.pdf", data)}, data={"name": title}).json()
+            self.assertEqual(result["newspaper_id"], paper)
+        self.req("POST", "auth/logout", headers=other)
+        other = self.login(email, self.oid)
+        history = self.req("GET", "me/uploads", headers=other).json()["items"]
+        self.assertEqual({r["name"] for r in history}, {"Morning edition", "Reading copy"})
+        self.assertEqual(len(history), 2)
+        self.assertTrue(self.req("GET", "me/uploads?limit=1", headers=other).json()["has_more"])
+
+    def test_invalid_pdf(self):
+        r = self.client.post(
+            "/api/newspapers/upload",
+            headers=self.headers,
+            files={"file": ("bad.pdf", b"bad")},
+            data={"name": "Invalid"},
+        )
+        self.assertEqual(r.status_code, 422)
+
+    def test_encrypted_pdf(self):
+        d = pymupdf.open(stream=pdf(), filetype="pdf")
+        data = d.tobytes(encryption=pymupdf.PDF_ENCRYPT_AES_256, owner_pw="owner", user_pw="reader")
+        d.close()
+        j = self.upload(data)["job_id"]
+        process.run(j)
+        state = self.req("GET", "jobs/" + j).json()
+        self.assertEqual(state["status"], "failed")
+        self.assertIn("Encrypted", state["errors"][0]["message"])
+
+
+if __name__ == "__main__":
+    unittest.main()

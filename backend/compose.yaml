@@ -1,0 +1,62 @@
+x-app: &app
+  build: .
+  env_file: .env
+  environment:
+    DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://newspaper:${POSTGRES_PASSWORD:?set password}@postgres/newspaper}
+    REDIS_URL: redis://redis:6379/0
+    S3_ENDPOINT: http://storage:8333
+    S3_BUCKET: newspaper
+    AWS_ACCESS_KEY_ID: newspaper
+    AWS_SECRET_ACCESS_KEY: ${S3_PASSWORD:?set password}
+    AWS_DEFAULT_REGION: us-east-1
+  depends_on:
+    migrate: {condition: service_completed_successfully}
+    storage: {condition: service_started}
+    redis: {condition: service_healthy}
+services:
+  postgres:
+    profiles: [local-db]
+    image: postgres:18
+    environment:
+      POSTGRES_USER: newspaper
+      POSTGRES_DB: newspaper
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set password}
+    volumes: [pg:/var/lib/postgresql]
+    healthcheck:
+      test: ["CMD-SHELL","pg_isready -U newspaper"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD","redis-cli","ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  storage:
+    image: chrislusf/seaweedfs@sha256:7ca46aeae2f223b37e5d91593c17ab37738eec6df6ab69b48a0487f7643342b9
+    environment:
+      AWS_ACCESS_KEY_ID: newspaper
+      AWS_SECRET_ACCESS_KEY: ${S3_PASSWORD:?set password}
+      S3_BUCKET: newspaper
+    volumes: [assets:/data]
+  migrate:
+    <<: *app
+    command: alembic upgrade head
+    depends_on:
+      postgres: {condition: service_healthy, required: false}
+  api:
+    <<: *app
+    ports: ["127.0.0.1:8000:8000"]
+  worker:
+    <<: *app
+    command: celery -A app.worker:queue worker --loglevel=INFO --concurrency=2 --max-tasks-per-child=25
+    mem_limit: 2g
+  scheduler:
+    <<: *app
+    command: celery -A app.worker:queue beat --loglevel=INFO --schedule=/tmp/newspaper-beat
+volumes:
+  pg:
+  assets:
+

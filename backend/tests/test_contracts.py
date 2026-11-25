@@ -1,0 +1,76 @@
+import os
+import unittest
+from unittest.mock import patch
+from app import intelligence
+
+
+class ContractTest(unittest.TestCase):
+    @patch.dict(
+        os.environ,
+        {
+            "AI_BASE_URL": "https://provider.invalid/v1",
+            "AI_MODEL": "test-model",
+            "AI_API_KEY": "test-key",
+        },
+    )
+    def test_provider_evidence_and_retry(self):
+        from unittest.mock import Mock
+        import json
+
+        resp = Mock()
+        source = [{"text": "Acme Retail. Sale today.", "bbox": [1, 1, 10, 10]}]
+        f = {
+            "blocks": [0],
+            "category": "advertisement",
+            "advertiser": "Acme Retail",
+            "headline": "Sale today",
+            "confidence": 0.95,
+        }
+
+        def reply(value):
+            return {"choices": [{"message": {"content": json.dumps({"items": [value]})}}]}
+
+        resp.json.side_effect = [reply({**f, "advertiser": "Other company"}), reply(f)]
+        with patch("app.intelligence.httpx.post", return_value=resp) as send:
+            out, provider, model, _ = intelligence.classify(source)
+        self.assertEqual((send.call_count, provider, model), (2, "cloud", "test-model"))
+        self.assertEqual(out[0].advertiser, "Acme Retail")
+
+    def test_scan_routes_to_ocr_with_display_coordinates(self):
+        import pymupdf
+        from app.extract import regions
+
+        doc = pymupdf.open()
+        page = doc.new_page(width=200, height=100)
+        page.set_rotation(90)
+        pix = page.get_pixmap(matrix=pymupdf.Matrix(2, 2))
+        sample = {
+            "text": ["हिन्दी"],
+            "block_num": [1],
+            "par_num": [1],
+            "left": [10],
+            "top": [20],
+            "width": [40],
+            "height": [10],
+            "conf": ["96"],
+        }
+        with patch("pytesseract.image_to_data", return_value=sample) as ocr:
+            items, method = regions(page, pix)
+        self.assertEqual(method, "ocr")
+        self.assertEqual(items, [([5, 10, 25, 15], "हिन्दी", 0.96)])
+        self.assertEqual(ocr.call_args.kwargs["lang"], os.getenv("OCR_LANGS", "eng+hin"))
+        doc.close()
+
+    def test_reading_order(self):
+        from app.extract import reading_order
+
+        data = [
+            ([150, 10, 200, 20], "right top", 1),
+            ([10, 50, 100, 60], "left bottom", 1),
+            ([10, 10, 100, 20], "left top", 1),
+            ([150, 50, 200, 60], "right bottom", 1),
+        ]
+        self.assertEqual(
+            [x[1] for x in reading_order(data, 220)],
+            ["left top", "left bottom", "right top", "right bottom"],
+        )

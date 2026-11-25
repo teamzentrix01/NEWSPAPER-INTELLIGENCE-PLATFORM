@@ -1,0 +1,48 @@
+import hashlib
+import os
+from pathlib import Path
+from functools import lru_cache
+import boto3
+from .db import add, assets, one
+
+
+@lru_cache
+def s3():
+    return boto3.client("s3", endpoint_url=os.getenv("S3_ENDPOINT"))
+
+
+def put(c, org, data, mime):
+    digest = hashlib.sha256(data).hexdigest()
+    key = f"{org}/{digest[:2]}/{digest}"
+    prior = one(c, assets, assets.c.object_key == key)
+    if prior:
+        return prior["id"]
+    root = os.getenv("LOCAL_ASSET_ROOT")
+    if root:
+        path = Path(root) / key
+        path.parent.mkdir(parents=True, exist_ok=True)
+        from tempfile import NamedTemporaryFile
+
+        with NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+            tmp.write(data)
+        os.replace(tmp.name, path)
+    else:
+        s3().put_object(Bucket=os.environ["S3_BUCKET"], Key=key, Body=data, ContentType=mime)
+    # Concurrent jobs can generate identical crops or renders.
+    from sqlalchemy.exc import IntegrityError
+
+    try:
+        with c.begin_nested():
+            return add(c, assets, org_id=org, object_key=key, sha256=digest, mime=mime)
+    except IntegrityError:
+        existing = one(c, assets, assets.c.object_key == key)
+        if existing is None:
+            raise
+        return existing["id"]
+
+
+def read(asset):
+    root = os.getenv("LOCAL_ASSET_ROOT")
+    if root:
+        return (Path(root) / asset["object_key"]).read_bytes()
+    return s3().get_object(Bucket=os.environ["S3_BUCKET"], Key=asset["object_key"])["Body"].read()

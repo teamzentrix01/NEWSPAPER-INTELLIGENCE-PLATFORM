@@ -1,0 +1,763 @@
+import asyncio
+import json
+from datetime import date, datetime, timezone
+from uuid import UUID
+from typing import Literal
+from fastapi import FastAPI, Depends, HTTPException, UploadFile, File, Form, Query, Request, Response
+from fastapi.responses import StreamingResponse, RedirectResponse
+from pydantic import BaseModel, Field, ConfigDict
+from sqlalchemy import select, or_
+from sqlalchemy.exc import IntegrityError
+import os
+from .db import (
+    add,
+    ads,
+    aliases,
+    articles,
+    assets,
+    audit,
+    blocks,
+    change,
+    companies,
+    contacts,
+    engine,
+    errors,
+    evidence,
+    exports,
+    jobs,
+    links,
+    matches,
+    members,
+    merges,
+    one,
+    pages,
+    papers,
+    paragraphs,
+    reviews,
+    rows,
+    runs,
+    sources,
+    users,
+)
+from . import ingest, storage, security
+from .intelligence import Finding
+from .extract import save_finding
+
+app = FastAPI(title="Newspaper Intelligence", version="1.0")
+
+
+class Input(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class Login(Input):
+    email: str
+    password: str
+    organization_id: UUID
+
+
+class UserIn(Input):
+    email: str
+    password: str = Field(min_length=12)
+    role: Literal["admin", "analyst", "viewer"]
+
+
+class SourceIn(Input):
+    name: str
+    url: str
+    interval_hours: int | None = Field(default=None, ge=1, le=8760)
+
+
+class UrlIn(Input):
+    url: str
+    name: str
+    edition: str | None = None
+    publication_date: date | None = None
+
+
+class ReportIn(Input):
+    newspaper_ids: list[UUID] = Field(min_length=1, max_length=100)
+
+
+class CompanyEdit(Input):
+    name: str | None = None
+    industry: str | None = None
+    city: str | None = None
+    state: str | None = None
+    country: str | None = None
+    website: str | None = None
+
+
+class ReviewEdit(Input):
+    text: str | None = None
+    category: Literal["regular_news", "important_news", "editorial", "sponsored"] | None = None
+    company_id: UUID | None = None
+    finding: Finding | None = None
+
+
+def scoped(c, t, key, oid):
+    item = one(c, t, t.c.id == str(key), t.c.org_id == oid)
+    if item is None:
+        raise HTTPException(404, "Record not found")
+    return dict(item)
+
+
+def auth(req: Request):
+    try:
+        val = req.headers.get("authorization", "").removeprefix("Bearer ") or req.cookies.get(
+            "session", ""
+        )
+        claim = security.verify(val, "session")
+    except (ValueError, KeyError):
+        raise HTTPException(401, "Sign in required")
+    with engine.connect() as c:
+        member = one(c, members, members.c.user_id == claim["uid"], members.c.org_id == claim["oid"])
+        if not member:
+            raise HTTPException(401, "Membership unavailable")
+        return dict(member)
+
+
+def edit(u=Depends(auth)):
+    if u["role"] == "viewer":
+        raise HTTPException(403, "Analyst access required")
+    return u
+
+
+def admin(u=Depends(edit)):
+    if u["role"] != "admin":
+        raise HTTPException(403, "Administrator access required")
+    return u
+
+
+def log(c, u, action, key, before=None, after=None):
+    add(
+        c,
+        audit,
+        org_id=u["org_id"],
+        user_id=u["user_id"],
+        action=action,
+        entity_id=key,
+        before=before,
+        after=after,
+    )
+
+
+@app.get("/health")
+def health():
+    with engine.connect() as c:
+        c.execute(select(1))
+    return {"database": "ok"}
+
+
+@app.post("/api/auth/login")
+def login(body: Login, response: Response):
+    with engine.connect() as c:
+        user = one(c, users, users.c.email == body.email.strip().casefold())
+        if (
+            not user
+            or not security.password_ok(body.password, user["password_hash"])
+            or not one(
+                c,
+                members,
+                members.c.user_id == user["id"],
+                members.c.org_id == str(body.organization_id),
+            )
+        ):
+            raise HTTPException(401, "Invalid credentials")
+        val = security.token("session", 28800, uid=user["id"], oid=str(body.organization_id))
+        response.set_cookie(
+            "session",
+            val,
+            httponly=True,
+            samesite="strict",
+            secure=os.getenv("COOKIE_SECURE", "1") == "1",
+            max_age=28800,
+        )
+        return {"access_token": val, "token_type": "bearer"}
+
+
+@app.post("/api/users", status_code=201)
+def create_user(body: UserIn, u=Depends(admin)):
+    with engine.begin() as c:
+        email = body.email.strip().casefold()
+        if one(c, users, users.c.email == email):
+            raise HTTPException(409, "Email already registered")
+        key = add(c, users, email=email, password_hash=security.password_hash(body.password))
+        add(c, members, org_id=u["org_id"], user_id=key, role=body.role)
+        log(c, u, "user.create", key, after={"role": body.role})
+        return {"id": key}
+
+
+@app.post("/api/sources", status_code=201)
+def create_source(body: SourceIn, u=Depends(admin)):
+    from urllib.parse import urlsplit
+
+    if urlsplit(body.url).scheme != "https":
+        raise HTTPException(422, "HTTPS URL required")
+    with engine.begin() as c:
+        key = add(
+            c,
+            sources,
+            org_id=u["org_id"],
+            **body.model_dump(),
+            next_check=datetime.now(timezone.utc) if body.interval_hours else None
+        )
+        log(c, u, "source.create", key)
+        return {"id": key}
+
+
+class ScheduleEdit(Input):
+    enabled: bool
+    interval_hours: int | None = Field(default=None, ge=1, le=8760)
+
+
+@app.patch("/api/sources/{sid}")
+def update_schedule(sid: UUID, body: ScheduleEdit, u=Depends(admin)):
+    with engine.begin() as c:
+        src = scoped(c, sources, sid, u["org_id"])
+        change(
+            c,
+            sources,
+            src["id"],
+            enabled=int(body.enabled),
+            interval_hours=body.interval_hours,
+            next_check=datetime.now(timezone.utc) if body.enabled and body.interval_hours else None,
+        )
+        log(c, u, "source.schedule", src["id"], after=body.model_dump())
+        return scoped(c, sources, sid, u["org_id"])
+
+
+@app.get("/api/sources/{sid}/runs")
+def source_history(sid: UUID, u=Depends(auth)):
+    with engine.connect() as c:
+        scoped(c, sources, sid, u["org_id"])
+        query = (
+            select(jobs)
+            .join(papers, papers.c.id == jobs.c.paper_id)
+            .where(papers.c.source_id == str(sid), jobs.c.org_id == u["org_id"])
+        )
+        return [
+            dict(r) for r in c.execute(query.order_by(jobs.c.created_at.desc()).limit(200)).mappings()
+        ]
+
+
+@app.post("/api/newspapers/upload", status_code=202)
+def upload(
+    file: UploadFile = File(),
+    name: str = Form(),
+    edition: str | None = Form(None),
+    publication_date: date | None = Form(None),
+    u=Depends(edit),
+):
+    data = file.file.read(ingest.MAX_BYTES + 1)
+    try:
+        with engine.begin() as c:
+            return ingest.intake(
+                c,
+                u["org_id"],
+                name,
+                edition,
+                publication_date,
+                data=data,
+                user_id=u["user_id"],
+            )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+
+
+@app.post("/api/newspapers/ingest-url", status_code=202)
+def ingest_url(body: UrlIn, u=Depends(edit)):
+    with engine.begin() as c:
+        src = one(
+            c,
+            sources,
+            sources.c.org_id == u["org_id"],
+            sources.c.url == body.url,
+            sources.c.enabled == 1,
+        )
+        if not src:
+            raise HTTPException(422, "Register an authorized direct PDF source first")
+        return ingest.intake(
+            c,
+            u["org_id"],
+            body.name,
+            body.edition,
+            body.publication_date,
+            source=src,
+            user_id=u["user_id"],
+        )
+
+
+def list_route(path, t):
+    @app.get("/api/" + path, name="list_" + path)
+    def listing(
+        q: str = "",
+        limit: int = Query(50, ge=1, le=200),
+        offset: int = Query(0, ge=0),
+        sort: Literal["newest", "oldest"] = "newest",
+        newspaper_id: UUID | None = None,
+        page_id: UUID | None = None,
+        company_id: UUID | None = None,
+        category: str | None = None,
+        language: str | None = None,
+        ad_type: str | None = None,
+        publication_date: date | None = None,
+        edition: str | None = None,
+        city: str | None = None,
+        status: str | None = None,
+        min_area: float | None = None,
+        min_importance: float | None = None,
+        u=Depends(auth),
+    ):
+        stmt = select(t).where(t.c.org_id == u["org_id"])
+        for k, v in dict(
+            paper_id=newspaper_id,
+            page_id=page_id,
+            company_id=company_id,
+            category=category,
+            language=language,
+            ad_type=ad_type,
+            status=status,
+        ).items():
+            if v is not None and k in t.c:
+                stmt = stmt.where(t.c[k] == str(v))
+        if newspaper_id and t is papers:
+            stmt = stmt.where(t.c.id == str(newspaper_id))
+        if min_area is not None and t is ads:
+            stmt = stmt.where(t.c.area >= min_area)
+        if min_importance is not None and t is articles:
+            stmt = stmt.where(t.c.score >= min_importance)
+        if publication_date or edition:
+            ps = select(papers.c.id).where(papers.c.org_id == u["org_id"])
+            if publication_date:
+                ps = ps.where(papers.c.publication_date == publication_date)
+            if edition:
+                ps = ps.where(papers.c.edition == edition)
+            if t is papers or "paper_id" in t.c:
+                stmt = stmt.where((t.c.id if t is papers else t.c.paper_id).in_(ps))
+        if city and t is companies:
+            stmt = stmt.where(t.c.city == city)
+        if city and t is ads:
+            stmt = stmt.where(
+                t.c.company_id.in_(
+                    select(companies.c.id).where(
+                        companies.c.city == city, companies.c.org_id == u["org_id"]
+                    )
+                )
+            )
+        if q:
+            cols = [
+                t.c[k]
+                for k in ("name", "headline", "advertiser", "text", "summary", "reason")
+                if k in t.c
+            ]
+            if cols:
+                stmt = stmt.where(or_(*(v.icontains(q, autoescape=True) for v in cols)))
+        order = t.c.created_at.desc() if sort == "newest" else t.c.created_at.asc()
+        with engine.connect() as c:
+            return [
+                dict(x)
+                for x in c.execute(stmt.order_by(order, t.c.id).offset(offset).limit(limit)).mappings()
+            ]
+
+
+for route, t in [
+    ("newspapers", papers),
+    ("news", articles),
+    ("advertisements", ads),
+    ("companies", companies),
+    ("review-tasks", reviews),
+    ("sources", sources),
+]:
+    list_route(route, t)
+
+
+@app.get("/api/newspapers/{pid}")
+def newspaper(pid: UUID, u=Depends(auth)):
+    with engine.connect() as c:
+        return scoped(c, papers, pid, u["org_id"])
+
+
+@app.get("/api/newspapers/{pid}/pages")
+def get_pages(pid: UUID, u=Depends(auth)):
+    with engine.connect() as c:
+        scoped(c, papers, pid, u["org_id"])
+        return sorted(rows(c, pages, pages.c.paper_id == str(pid)), key=lambda p: p["number"])
+
+
+@app.get("/api/pages/{pid}/blocks")
+def get_blocks(pid: UUID, u=Depends(auth)):
+    with engine.connect() as c:
+        pg = scoped(c, pages, pid, u["org_id"])
+        return {
+            "coordinate_system": "displayed page, top-left origin, PDF points",
+            "page": pg,
+            "blocks": sorted(
+                rows(c, blocks, blocks.c.page_id == str(pid)), key=lambda b: b["reading_order"]
+            ),
+        }
+
+
+@app.get("/api/jobs/{jid}")
+def job(jid: UUID, u=Depends(auth)):
+    with engine.connect() as c:
+        record = scoped(c, jobs, jid, u["org_id"])
+        record["errors"] = rows(c, errors, errors.c.job_id == str(jid))
+        return record
+
+
+@app.get("/api/jobs/{jid}/events")
+def events(jid: UUID, u=Depends(auth)):
+    job(jid, u)
+
+    async def stream():
+        previous = None
+        while True:
+            state = await asyncio.to_thread(job, jid, u)
+            msg = json.dumps(state, default=str)
+            if msg != previous:
+                yield "data: " + msg + "\n\n"
+                previous = msg
+            if state["status"] in ("completed", "failed"):
+                break
+            await asyncio.sleep(1)
+
+    return StreamingResponse(stream(), media_type="text/event-stream")
+
+
+@app.post("/api/jobs/{jid}/retry", status_code=202)
+def retry(jid: UUID, u=Depends(edit)):
+    with engine.begin() as c:
+        state = scoped(c, jobs, jid, u["org_id"])
+        if state["status"] != "failed":
+            raise HTTPException(409, "Only failed jobs can be retried")
+        change(c, jobs, str(jid), status="queued", dispatch_lease=None)
+        return {"job_id": str(jid)}
+
+
+@app.get("/api/news/{aid}")
+def article_detail(aid: UUID, u=Depends(auth)):
+    with engine.connect() as c:
+        rec = scoped(c, articles, aid, u["org_id"])
+        pars = sorted(
+            rows(c, paragraphs, paragraphs.c.article_id == str(aid)), key=lambda v: v["number"]
+        )
+        for p in pars:
+            p["block_ids"] = [v["block_id"] for v in rows(c, links, links.c.paragraph_id == p["id"])]
+        return {
+            **rec,
+            "paragraphs": pars,
+            "evidence": rows(c, evidence, evidence.c.entity_id == str(aid)),
+        }
+
+
+class ContinuationIn(Input):
+    first_article_id: UUID
+
+
+@app.patch("/api/news/{aid}/continuation")
+def continuation(aid: UUID, body: ContinuationIn, u=Depends(edit)):
+    with engine.begin() as c:
+        ingest.lock_org(c, u["org_id"])
+        segment = scoped(c, articles, aid, u["org_id"])
+        first = scoped(c, articles, body.first_article_id, u["org_id"])
+        pg = scoped(c, pages, segment["page_id"], u["org_id"])
+        earlier = scoped(c, pages, first["page_id"], u["org_id"])
+        children = one(c, articles, articles.c.continuation_of == segment["id"])
+        if (
+            children
+            or first["continuation_of"]
+            or first["paper_id"] != segment["paper_id"]
+            or earlier["number"] >= pg["number"]
+        ):
+            raise HTTPException(422, "Choose an earlier first segment in the same newspaper")
+        change(c, articles, segment["id"], continuation_of=first["id"])
+        log(
+            c,
+            u,
+            "article.continuation",
+            segment["id"],
+            {"first": segment["continuation_of"]},
+            {"first": first["id"]},
+        )
+        return {"article_id": segment["id"], "first_article_id": first["id"]}
+
+
+@app.get("/api/advertisements/{aid}")
+def advertisement_detail(aid: UUID, u=Depends(auth)):
+    with engine.connect() as c:
+        rec = scoped(c, ads, aid, u["org_id"])
+        return {
+            **rec,
+            "contacts": rows(c, contacts, contacts.c.ad_id == str(aid)),
+            "company_matches": rows(c, matches, matches.c.ad_id == str(aid)),
+            "evidence": rows(c, evidence, evidence.c.entity_id == str(aid)),
+        }
+
+
+@app.get("/api/companies/{cid}")
+def company(cid: UUID, u=Depends(auth)):
+    with engine.connect() as c:
+        co = scoped(c, companies, cid, u["org_id"])
+        co["advertisements"] = rows(c, ads, ads.c.company_id == str(cid))
+        co["contacts"] = rows(c, contacts, contacts.c.company_id == str(cid))
+        co["aliases"] = rows(c, aliases, aliases.c.company_id == str(cid))
+        return co
+
+
+@app.post("/api/companies", status_code=201)
+def create_company(body: CompanyEdit, u=Depends(edit)):
+    if not body.name or not body.name.strip():
+        raise HTTPException(422, "Company name required")
+    with engine.begin() as c:
+        key = add(
+            c,
+            companies,
+            org_id=u["org_id"],
+            **body.model_dump(exclude_none=True),
+            normalized_name=" ".join(body.name.casefold().split()),
+            status="extracted"
+        )
+        log(c, u, "company.create", key, after=body.model_dump(exclude_none=True))
+        return {"id": key}
+
+
+@app.patch("/api/companies/{cid}")
+def edit_company(cid: UUID, body: CompanyEdit, u=Depends(edit)):
+    with engine.begin() as c:
+        current = scoped(c, companies, cid, u["org_id"])
+        fields = body.model_dump(exclude_none=True)
+        if "name" in fields:
+            fields["normalized_name"] = " ".join(fields["name"].casefold().split())
+            add(c, aliases, org_id=u["org_id"], company_id=str(cid), name=current["name"])
+        if fields:
+            change(c, companies, str(cid), **fields)
+            log(c, u, "company.correct", str(cid), {k: current[k] for k in fields}, fields)
+        return scoped(c, companies, cid, u["org_id"])
+
+
+class MergeIn(Input):
+    target_id: UUID
+
+
+@app.post("/api/companies/{cid}/merge")
+def merge_company(cid: UUID, body: MergeIn, u=Depends(edit)):
+    with engine.begin() as c:
+        oid = u["org_id"]
+        ingest.lock_org(c, oid)
+        source = scoped(c, companies, cid, oid)
+        target = scoped(c, companies, body.target_id, oid)
+        if source["id"] == target["id"] or "merged" in (source["status"], target["status"]):
+            raise HTTPException(409, "Two distinct active profiles required")
+        snapshot = {"status": source["status"]}
+        for t in (ads, contacts, aliases):
+            ids = [r["id"] for r in rows(c, t, t.c.company_id == source["id"])]
+            c.execute(t.update().where(t.c.id.in_(ids)).values(company_id=target["id"]))
+            snapshot[t.name] = ids
+        snapshot["alias_id"] = add(c, aliases, org_id=oid, company_id=target["id"], name=source["name"])
+        change(c, companies, source["id"], status="merged")
+        mid = add(
+            c,
+            merges,
+            org_id=oid,
+            source_company_id=source["id"],
+            target_company_id=target["id"],
+            snapshot=snapshot,
+            status="active",
+        )
+        log(c, u, "company.merge", mid, after={"source": source["id"], "target": target["id"]})
+        return {"merge_id": mid}
+
+
+@app.post("/api/company-merges/{mid}/undo")
+def undo_merge(mid: UUID, u=Depends(edit)):
+    with engine.begin() as c:
+        oid = u["org_id"]
+        ingest.lock_org(c, oid)
+        m = scoped(c, merges, mid, oid)
+        if m["status"] != "active":
+            raise HTTPException(409, "Merge already reversed")
+        snap = m["snapshot"]
+        for t in (ads, contacts, aliases):
+            ids = snap[t.name]
+            current = rows(c, t, t.c.id.in_(ids), t.c.company_id == m["target_company_id"])
+            if len(current) != len(ids):
+                raise HTTPException(409, "Resolve subsequent company changes first")
+            c.execute(t.update().where(t.c.id.in_(ids)).values(company_id=m["source_company_id"]))
+        c.execute(aliases.delete().where(aliases.c.id == snap["alias_id"]))
+        change(c, companies, m["source_company_id"], status=snap["status"])
+        change(c, merges, m["id"], status="reversed")
+        log(c, u, "company.merge.undo", m["id"])
+        return {"merge_id": m["id"], "status": "reversed"}
+
+
+@app.get("/api/evidence/{entity_id}")
+def get_evidence(entity_id: UUID, u=Depends(auth)):
+    with engine.connect() as c:
+        query = (
+            select(
+                evidence,
+                blocks.c.page_id,
+                blocks.c.bbox,
+                pages.c.paper_id,
+                pages.c.number.label("page_number"),
+                runs.c.provider,
+                runs.c.model,
+                runs.c.schema_version,
+            )
+            .select_from(
+                evidence.join(blocks, blocks.c.id == evidence.c.block_id)
+                .join(pages, pages.c.id == blocks.c.page_id)
+                .join(runs, runs.c.id == evidence.c.run_id)
+            )
+            .where(evidence.c.entity_id == str(entity_id), evidence.c.org_id == u["org_id"])
+        )
+        return [dict(row) for row in c.execute(query).mappings()]
+
+
+@app.patch("/api/review-tasks/{rid}")
+def review(rid: UUID, body: ReviewEdit, u=Depends(edit)):
+    with engine.begin() as c:
+        ingest.lock_org(c, u["org_id"])
+        r = scoped(c, reviews, rid, u["org_id"])
+        if r["status"] == "verified":
+            raise HTTPException(409, "Task already resolved")
+        table = {"article": articles, "advertisement": ads, "block": blocks, "page": pages}[
+            r["entity_type"]
+        ]
+        entity = scoped(c, table, r["entity_id"], u["org_id"])
+        changes = {}
+        if body.text is not None:
+            if table not in (blocks, ads, pages):
+                raise HTTPException(422, "Text cannot be changed for this entity")
+            changes["text"] = body.text
+        if body.category:
+            if table is not articles:
+                raise HTTPException(422, "Article required")
+            changes["category"] = body.category
+        if r["reason"] == "Confirm advertiser identity" and not body.company_id:
+            raise HTTPException(422, "Select the reviewed company")
+        if body.company_id:
+            if table is not ads:
+                raise HTTPException(422, "Advertisement required")
+            scoped(c, companies, body.company_id, u["org_id"])
+            changes["company_id"] = str(body.company_id)
+            c.execute(
+                contacts.update()
+                .where(contacts.c.ad_id == entity["id"])
+                .values(company_id=str(body.company_id))
+            )
+            c.execute(matches.update().where(matches.c.ad_id == entity["id"]).values(status="rejected"))
+            matched = one(
+                c, matches, matches.c.ad_id == entity["id"], matches.c.company_id == str(body.company_id)
+            )
+            if matched:
+                change(c, matches, matched["id"], status="verified")
+            else:
+                add(
+                    c,
+                    matches,
+                    org_id=u["org_id"],
+                    ad_id=entity["id"],
+                    company_id=str(body.company_id),
+                    score=None,
+                    signals=["human_review"],
+                    status="verified",
+                )
+        if body.finding:
+            if table is not blocks or body.finding.blocks != [0]:
+                raise HTTPException(422, "Single source block required")
+            pg = scoped(c, pages, entity["page_id"], u["org_id"])
+            paper = scoped(c, papers, pg["paper_id"], u["org_id"])
+            source = {**entity, **changes}
+            vals = [body.finding.advertiser, *[v.value for v in body.finding.contacts]]
+            if any(v and v not in source["text"] for v in vals):
+                raise HTTPException(422, "Contact or advertiser missing from source")
+            run = add(
+                c,
+                runs,
+                org_id=u["org_id"],
+                page_id=pg["id"],
+                provider="human",
+                model=u["user_id"],
+                schema_version="1",
+                raw=body.finding.model_dump(),
+            )
+            record_id = save_finding(c, paper, pg, [source], body.finding, run)
+            log(
+                c,
+                u,
+                "review.classify",
+                record_id,
+                after={"block_id": source["id"], "category": body.finding.category},
+            )
+        elif table is blocks and r["reason"] == "Classification required":
+            raise HTTPException(422, "Supply a finding to classify this block")
+        if "status" in table.c and table is not pages:
+            changes["status"] = "verified"
+        if changes:
+            change(c, table, entity["id"], **changes)
+        change(c, reviews, r["id"], status="verified")
+        log(c, u, "review.resolve", entity["id"], {k: entity[k] for k in changes}, changes)
+        return {"id": r["id"], "status": "verified"}
+
+
+@app.post("/api/reports/export", status_code=202)
+def report(body: ReportIn, u=Depends(edit)):
+    ids = list(dict.fromkeys(map(str, body.newspaper_ids)))
+    with engine.begin() as c:
+        for pid in ids:
+            scoped(c, papers, pid, u["org_id"])
+        eid = add(
+            c,
+            exports,
+            org_id=u["org_id"],
+            user_id=u["user_id"],
+            filters={"newspaper_ids": ids},
+            status="queued",
+        )
+        jid = add(
+            c, jobs, org_id=u["org_id"], export_id=eid, kind="export", status="queued", stage="export"
+        )
+        log(c, u, "report.request", eid)
+        return {"export_id": eid, "job_id": jid}
+
+
+def signed(key, u):
+    val = security.token("asset", 300, aid=key, oid=u["org_id"])
+    return RedirectResponse("/api/download/" + val, status_code=303)
+
+
+@app.get("/api/assets/{aid}")
+def asset(aid: UUID, u=Depends(auth)):
+    with engine.connect() as c:
+        scoped(c, assets, aid, u["org_id"])
+        return signed(str(aid), u)
+
+
+@app.get("/api/reports/{eid}/download")
+def download_report(eid: UUID, u=Depends(auth)):
+    with engine.begin() as c:
+        record = scoped(c, exports, eid, u["org_id"])
+        if not record["asset_id"]:
+            raise HTTPException(409, "Report is not ready")
+        log(c, u, "report.download", str(eid))
+        return signed(record["asset_id"], u)
+
+
+@app.get("/api/download/{ticket}")
+def download(ticket: str):
+    try:
+        claim = security.verify(ticket, "asset")
+    except (KeyError, ValueError):
+        raise HTTPException(403, "Invalid or expired download")
+    with engine.connect() as c:
+        a = scoped(c, assets, claim["aid"], claim["oid"])
+        headers = {"Cache-Control": "private, no-store"}
+        if "spreadsheet" in a["mime"]:
+            headers["Content-Disposition"] = 'attachment; filename="newspaper-report.xlsx"'
+        return Response(storage.read(a), media_type=a["mime"], headers=headers)
+
+from .workspace import register
+register(app, auth, scoped)
+
