@@ -7,6 +7,26 @@ from .db import audit
 from .db import engine, org, users, papers, articles, ads, companies, reviews, jobs, exports, pages, blocks
 
 def register(app, auth, scoped):
+    @app.post("/api/workspace/blocks/{bid}/review")
+    def request_review(bid: UUID, user=Depends(auth)):
+        from fastapi import HTTPException
+        from .ingest import lock_org
+        from .db import add
+        if user["role"] == "viewer":
+            raise HTTPException(403, "Analyst access required")
+        oid = user["org_id"]
+        with engine.begin() as c:
+            lock_org(c, oid)
+            scoped(c, blocks, bid, oid)
+            existing = c.scalar(select(reviews.c.id).where(
+                reviews.c.org_id == oid, reviews.c.entity_id == str(bid),
+                reviews.c.entity_type == "block", reviews.c.status == "needs_review"))
+            if existing:
+                return scoped(c, reviews, existing, oid)
+            rid = add(c, reviews, org_id=oid, entity_type="block", entity_id=str(bid),
+                      reason="Inspect source block", status="needs_review")
+            return scoped(c, reviews, rid, oid)
+
     @app.get("/api/me/uploads")
     def upload_history(limit: int = Query(10, ge=1, le=100), offset: int = Query(0, ge=0), user=Depends(auth)):
         oid, uid = user["org_id"], user["user_id"]
@@ -92,4 +112,5 @@ def register(app, auth, scoped):
             entity=scoped(c,table,task["entity_id"],user["org_id"])
             pg=scoped(c,pages,entity.get("page_id") or entity["id"],user["org_id"])
             return {"task":task,"entity":entity,"page":pg}
+
 

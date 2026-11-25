@@ -1,147 +1,241 @@
 "use client";
-
-import { useEffect, useRef, useState } from "react";
-import { Upload, ChevronDown, Newspaper, Bookmark, Megaphone, Feather, BriefcaseBusiness, FileText, History, UserRound, LogOut, X } from "lucide-react";
+import React, { useState } from "react";
+import { useRouter } from "next/navigation";
 import { api } from "../lib/api";
-
-const icons = {regular_news:Newspaper, important_news:Bookmark, advertisement:Megaphone, editorial:Feather, sponsored:BriefcaseBusiness};
-const categories = [
-  ["regular_news", "Regular news"], ["important_news", "Important news"],
-  ["advertisement", "Advertisements"], ["editorial", "Editorials"], ["sponsored", "Sponsored content"]
-];
-
-function Category({ kind, label, paper, count }) {
-  const [open, setOpen] = useState(false);
-  const [items, setItems] = useState([]);
-  const [offset, setOffset] = useState(0);
-  const [message, setMessage] = useState("");
-  const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    if (!open || !paper || !count) return;
-    let active = true;
-    setBusy(true); setMessage("");
-    const query = new URLSearchParams({newspaper_id: paper, limit: "20", offset: String(offset)});
-    const ads = kind === "advertisement";
-    if (!ads) query.set("category", kind);
-    api((ads ? "advertisements?" : "news?") + query)
-      .then(rows => { if (active) setItems(rows); })
-      .catch(e => { if (active) setMessage(e.message); })
-      .finally(() => { if (active) setBusy(false); });
-    return () => { active = false; };
-  }, [open, paper, count, offset, kind]);
-  const Icon = icons[kind];
-  return <li className="category">
-    <button className="categoryButton" disabled={!count} aria-expanded={open} onClick={() => setOpen(!open)}>
-      <span className={"tile "+kind}><Icon size={19}/></span><span>{label}</span><span className="count">{count ?? "—"}</span>{!!count && <ChevronDown size={16}/>}
-    </button>
-    {open && !!count && <div className="records">
-      {message ? <p role="alert">{message}</p> : busy ? <p>Loading…</p> : items.map(r =>
-        <article key={r.id}><strong>{r.headline || "Untitled"}</strong>{(r.summary || r.text) && <p>{r.summary || r.text}</p>}</article>)}
-      {count > 20 && <div className="pagination"><button disabled={!offset} onClick={()=>setOffset(offset-20)}>Previous</button>
-        <button disabled={offset+20 >= count} onClick={()=>setOffset(offset+20)}>Next</button></div>}
-    </div>}
-  </li>;
-}
-
-function Panel({user,openAccount}) {
-  const input = useRef(null), selection = useRef(false);
-  const [paper,setPaper]=useState(null), [job,setJob]=useState(null);
-  const [counts,setCounts]=useState(null), [status,setStatus]=useState("");
-  const [busy,setBusy]=useState(false), [uploads,setUploads]=useState([]), [more,setMore]=useState(false);
-  const [revision,refresh]=useState(0), [offset,setOffset]=useState(0), [historyError,setHistoryError]=useState("");
-  useEffect(()=>{
-    if(!user)return;
-    let active=true;
-    api("me/uploads?limit=8&offset="+offset).then(result=>{
-      if(!active)return;
-      setHistoryError("");setUploads(result.items);setMore(result.has_more);
-      if(!selection.current && result.items.length){selection.current=true;setPaper(result.items[0]);}
-    }).catch(e=>{if(active)setHistoryError(e.message)});
-    return ()=>{active=false;};
-  },[user,revision,offset]);
-
-  useEffect(() => {
-    if (!paper) return;
-    let active=true, timer;
-    async function update() {
-      try {
-        const state=await api(job ? "jobs/"+job : "workspace/newspapers/"+paper.id+"/job");
-        if(!active) return;
-        if(state?.stage?.startsWith("duplicate:")){
-          const original=await api("newspapers/"+state.stage.slice(10));
-          if(active){setJob(null);setPaper(original);} return;
-        }
-        const result=await api("newspapers/"+paper.id+"/categories");
-        if(!active) return;
-        setCounts(result);
-        if(state?.status==="failed") { setStatus("Processing failed. "+(state.errors?.at(-1)?.message || "Check the processing job.")); return; }
-        if(state && state.status!=="completed"){
-          setStatus(state.status==="queued"?"Queued for processing…":"Processing "+state.done+" of "+state.total+" pages…");
-          timer=setTimeout(update,2500);
-        } else {
-          setStatus(Object.values(result).some(n=>n>0)?"":"No classified records for this newspaper.");
-        }
-      }catch(e){if(active)setStatus(e.message);}
-    }
-    update(); return ()=>{active=false;clearTimeout(timer);};
-  },[paper,job]);
-
-  async function upload(file){
-    setBusy(true);setStatus("Uploading PDF…");
-    try{
-      const name=file.name.replace(/\.pdf$/i,"")||"Newspaper";
-      const body=new FormData();body.append("file",file);body.append("name",name);
-      const result=await api("newspapers/upload",{method:"POST",body});
-      selection.current=true;setCounts(null);setJob(result.job_id);setPaper({id:result.newspaper_id,name});
-      setOffset(0);refresh(n=>n+1);
-    }catch(e){setStatus(e.message)}finally{setBusy(false)}
-  }
-  function selectPaper(row){selection.current=true;setCounts(null);setStatus("");setJob(null);setPaper(row);}
-  return <main>
-    <div className="titleRow"><h1>Admin dashboard</h1>{user?.role!=="viewer"&&<button className="primary" disabled={busy} onClick={()=>user?input.current.click():openAccount()}><Upload size={17}/>{busy?"Uploading…":"Upload PDF"}</button>}</div>
-    <input hidden ref={input} type="file" accept=".pdf,application/pdf" onChange={e=>{const f=e.target.files?.[0];e.target.value="";if(f)upload(f)}}/>
-    <div className="panels">
-      <section aria-labelledby="categories"><div className="sectionHead"><h2 id="categories">Categories</h2><p>{paper?.name || "Select a newspaper to view its records."}</p></div>
-        {status && <p role="status">{status}</p>}
-        <ul>{categories.map(([kind,label])=><Category key={(paper?.id||"")+kind} kind={kind} label={label} paper={paper?.id} count={counts?.[kind]}/>)}</ul>
-      </section>
-      <section className="history" aria-labelledby="history"><div className="sectionHead"><History size={19}/><h2 id="history">My uploads</h2></div>
-        {historyError&&<p role="alert">{historyError}</p>}
-        {uploads.length===0?<p className="empty">{user?"Your uploaded newspapers will appear here.":"Sign in to view your upload history."}</p>:<ul>{uploads.map(r=><li key={r.entry_id}><button className="historyRow" aria-pressed={paper?.id===r.id} onClick={()=>selectPaper(r)}><FileText size={18}/><span><strong>{r.name}</strong><small>{new Date(r.created_at).toLocaleDateString(undefined,{day:"numeric",month:"short",year:"numeric"})}</small></span></button></li>)}</ul>}
-        {(offset>0||more)&&<div className="pagination"><button disabled={!offset} onClick={()=>setOffset(offset-8)}>Previous</button><button disabled={!more} onClick={()=>setOffset(offset+8)}>Next</button></div>}
-      </section>
+import { all, names, useRead, useSession, useExport } from "../lib/platform";
+const stBadge = {
+  completed: "bg-emerald-100 text-emerald-700",
+  processing: "bg-blue-100 text-blue-700",
+  queued: "bg-blue-100 text-blue-700",
+  failed: "bg-rose-100 text-rose-700",
+};
+export default function Dashboard() {
+  const router = useRouter(),
+    { user } = useSession(),
+    [open, setOpen] = useState(null),
+    [range, setRange] = useState("7D"),
+    [revision, refresh] = useState(0);
+  const [overview, e1] = useRead(
+    () => api("overview?days=" + parseInt(range)),
+    [range, revision],
+  );
+  const [details, e2] = useRead(async () => {
+    const [recent, articles, finished] = await Promise.all([
+      api("newspapers?limit=8"),
+      all("news"),
+      all("newspapers?status=completed"),
+    ]);
+    const rows = await Promise.all(
+      recent.map(async (n) => {
+        const c = await api("newspapers/" + n.id + "/categories");
+        return {
+          ...n,
+          ed: n.edition || "—",
+          date: n.publication_date || "—",
+          pages: n.total_pages ?? "—",
+          ads: c.advertisement,
+        };
+      }),
+    );
+    const totals = {};
+    for (const a of articles)
+      totals[a.category] = (totals[a.category] || 0) + 1;
+    return { rows, totals, processed: finished.length };
+  }, [revision]);
+  const [exportPaper, exportMessage, exportBusy] = useExport();
+  const NEWS = details?.rows || [],
+    bars = overview?.activity || [],
+    max = Math.max(1, ...bars.map((x) => x.advertisements)),
+    problem = e1 || e2;
+  const c = overview?.counts || {},
+    total = (c.articles || 0) + (c.advertisements || 0);
+  const mix = Object.entries(names).map(([k, name], i) => [
+    name,
+    !overview || !details
+      ? null
+      : Math.round(
+          (100 *
+            (k === "advertisement"
+              ? c.advertisements
+              : details.totals[k] || 0)) /
+            (total || 1),
+        ),
+    [
+      "bg-sky-500",
+      "bg-amber-500",
+      "bg-rose-500",
+      "bg-violet-500",
+      "bg-teal-500",
+    ][i],
+  ]);
+  const stats = [
+    { l: "Newspapers processed", v: details?.processed, to: "/history" },
+    { l: "Ads detected", v: c.advertisements, to: "/ads" },
+    { l: "Companies", v: c.companies, to: "/ads?tab=companies" },
+    { l: "Needs review", v: c.reviews, to: "/viewer" },
+  ];
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-bold">Dashboard</h1>
+          <p className="mu text-sm">
+            Today: processing activity and recent intelligence
+          </p>
+        </div>
+        <div className="flex gap-2">
+          <button className="btn sec" onClick={() => refresh((n) => n + 1)}>
+            Refresh
+          </button>
+          <button className="btn pri" onClick={() => router.push("/upload")}>
+            + New upload
+          </button>
+        </div>
+      </div>
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        {stats.map((s) => (
+          <button
+            key={s.l}
+            onClick={() => router.push(s.to)}
+            className="card p-4 text-left hover:ring-2 hover:ring-indigo-400"
+          >
+            <div className="mu text-xs">{s.l}</div>
+            <div className="text-2xl font-bold mt-1">{s.v ?? "—"}</div>
+          </button>
+        ))}
+      </div>
+      <div className="grid lg:grid-cols-3 gap-4">
+        <div className="card p-4 lg:col-span-2">
+          <div className="flex justify-between items-center mb-3">
+            <h2 className="font-semibold">Ads detected per day</h2>
+            <div className="flex gap-1">
+              {["7D", "30D"].map((r) => (
+                <button
+                  key={r}
+                  onClick={() => setRange(r)}
+                  className={"btn " + (range === r ? "pri" : "sec")}
+                >
+                  {r}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="flex items-end gap-2 h-40">
+            {!bars.some((p) => p.advertisements) && (
+              <p className="empty m-auto">
+                {user
+                  ? "No ad activity in this period."
+                  : "Log in to view activity."}
+              </p>
+            )}
+            {bars.some((p) => p.advertisements) &&
+              bars.map((point, i) => (
+                <div
+                  key={i}
+                  title={point.date + " · " + point.advertisements + " ads"}
+                  className="flex-1 rounded-t bg-indigo-500 hover:bg-indigo-400 cursor-pointer"
+                  style={{ height: (100 * point.advertisements) / max + "%" }}
+                />
+              ))}
+          </div>
+        </div>
+        <div className="card p-4">
+          <h2 className="font-semibold mb-3">Category mix</h2>
+          {mix.map(([n, p, c]) => (
+            <div key={n} className="block w-full text-left mb-3">
+              <div className="flex justify-between text-sm">
+                <span>{n}</span>
+                <span className="mu">{p == null ? "—" : p + "%"}</span>
+              </div>
+              <div className="h-2 rounded soft mt-1">
+                <div
+                  className={"h-2 rounded " + c}
+                  style={{ width: (p ?? 0) + "%" }}
+                />
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+      <div className="card p-4">
+        <h2 className="font-semibold mb-3">Recent newspapers</h2>
+        {(problem || exportMessage) && (
+          <p role="status">{problem || exportMessage}</p>
+        )}
+        <div className="scroll-x">
+          <table className="w-full text-sm min-w-[560px]">
+            <thead>
+              <tr className="mu text-left">
+                <th className="py-2">Newspaper</th>
+                <th>Edition</th>
+                <th>Date</th>
+                <th>Pages</th>
+                <th>Ads</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {!NEWS.length && (
+                <tr>
+                  <td colSpan={6} className="empty">
+                    {user
+                      ? "No recent newspapers."
+                      : "Log in to view newspapers."}
+                  </td>
+                </tr>
+              )}
+              {NEWS.map((n) => (
+                <React.Fragment key={n.id}>
+                  <tr
+                    onClick={() => setOpen(open === n.id ? null : n.id)}
+                    className="border-t bd cursor-pointer hover:bg-indigo-500/10"
+                  >
+                    <td className="py-2 font-medium">
+                      <button aria-expanded={open === n.id}>{n.name}</button>
+                    </td>
+                    <td>{n.ed}</td>
+                    <td>{n.date}</td>
+                    <td>{n.pages}</td>
+                    <td>{n.ads}</td>
+                    <td>
+                      <span
+                        className={
+                          "px-2 py-0.5 rounded-full text-xs " +
+                          stBadge[n.status]
+                        }
+                      >
+                        {n.status}
+                      </span>
+                    </td>
+                  </tr>
+                  {open === n.id && (
+                    <tr>
+                      <td colSpan="6" className="soft p-3">
+                        <div className="flex flex-wrap gap-2 items-center text-sm">
+                          <span className="mu">ID {n.id}</span>
+                          <button
+                            className="btn sec"
+                            onClick={() => router.push("/viewer?paper=" + n.id)}
+                          >
+                            Open page viewer
+                          </button>
+                          <button
+                            disabled={exportBusy || user?.role === "viewer"}
+                            className="btn pri"
+                            onClick={() => exportPaper([n.id])}
+                          >
+                            Export Excel
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  )}
+                </React.Fragment>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
     </div>
-  </main>;
-}
-
-export default function Dashboard(){
-  const [user,setUser]=useState(null),[modal,setModal]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState("");
-  const dialog=useRef(null), authVersion=useRef(0);
-  useEffect(()=>{
-    let active=true;
-    const version=authVersion.current;
-    api("session").then(profile=>{if(active&&version===authVersion.current)setUser(profile)}).catch(()=>{});
-    const expired=()=>{authVersion.current++;setUser(null);};
-    window.addEventListener("session-expired",expired);
-    return ()=>{active=false;window.removeEventListener("session-expired",expired)};
-  },[]);
-  useEffect(()=>{if(modal)dialog.current?.showModal()},[modal]);
-  function openAccount(){setError("");setModal(true)}
-  async function login(e){
-    e.preventDefault();setError("");setBusy(true);authVersion.current++;
-    try{await api("auth/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(Object.fromEntries(new FormData(e.currentTarget)))});
-      setUser(await api("session"));setModal(false);
-    }catch(e){setError(e.message)}finally{setBusy(false)}
-  }
-  async function logout(){
-    setBusy(true);setError("");
-    try{await api("auth/logout",{method:"POST"});authVersion.current++;setUser(null);setModal(false);}
-    catch(e){setError(e.message)}finally{setBusy(false)}
-  }
-  return <><header className="topbar"><div className="topInner"><span className="brand"><span className="mark"><Newspaper size={23}/></span>Pressroom</span><button className="account" onClick={openAccount}><UserRound size={16}/>{user?"My profile":"Log in"}</button></div></header>
-    <Panel key={user?user.organization+user.email:"guest"} user={user} openAccount={openAccount}/>
-    {modal&&<dialog ref={dialog} onCancel={()=>setModal(false)} aria-labelledby="account-title"><div className="dialogHead"><h2 id="account-title">{user?"My profile":"Log in"}</h2><button aria-label="Close" onClick={()=>setModal(false)}><X size={17}/></button></div>
-      {user?<><dl>{[["Email",user.email],["Organization",user.organization],["Role",user.role]].map(([k,v])=><div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl><button className="account" disabled={busy} onClick={logout}><LogOut size={16}/>Log out</button></>:<form onSubmit={login}><label>Organization ID<input required name="organization_id"/></label><label>Email<input required name="email" type="email" autoComplete="username"/></label><label>Password<input required name="password" type="password" autoComplete="current-password"/></label><button className="primary" disabled={busy}>{busy?"Signing in…":"Log in"}</button></form>}
-      {error&&<p role="alert">{error}</p>}
-    </dialog>}</>;
+  );
 }

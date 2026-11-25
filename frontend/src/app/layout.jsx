@@ -1,7 +1,12 @@
 import "./globals.css";
-
-export const metadata = { title: "Newspaper Admin Dashboard" };
-
+import Shell from "../components/Shell";
+export const metadata = { title: "Newspaper Intelligence Platform" };
 export default function Layout({ children }) {
-  return <html lang="en"><body>{children}</body></html>;
+  return (
+    <html lang="en">
+      <body>
+        <Shell>{children}</Shell>
+      </body>
+    </html>
+  );
 }
