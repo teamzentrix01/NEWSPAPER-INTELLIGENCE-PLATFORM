@@ -1,7 +1,6 @@
 import os
 from datetime import datetime, timezone, timedelta
 import hashlib
-from celery import Celery
 import pymupdf as fitz
 from sqlalchemy import select, func
 from .db import (
@@ -23,20 +22,6 @@ from .db import (
 from . import storage, ingest
 from .extract import extract_page, analyze_page
 from .report import workbook
-
-queue = Celery("newspaper", broker=os.getenv("REDIS_URL", "redis://localhost:6379/0"))
-queue.conf.update(
-    task_acks_late=True,
-    worker_prefetch_multiplier=1,
-    task_reject_on_worker_lost=True,
-    task_soft_time_limit=1800,
-    task_time_limit=1860,
-    beat_schedule={
-        "recover-queued": {"task": "newspaper.dispatch", "schedule": 30.0},
-        "scheduled-sources": {"task": "newspaper.schedule", "schedule": 60.0},
-    },
-)
-
 
 def locked(c, jid):
     return c.execute(select(jobs).where(jobs.c.id == jid).with_for_update()).mappings().one()
@@ -79,7 +64,6 @@ def prepare(c, j):
     return p, doc
 
 
-@queue.task(name="newspaper.process")
 def process(jid):
     doc = None
     active = None
@@ -173,7 +157,6 @@ def process(jid):
             doc.close()
 
 
-@queue.task(name="newspaper.dispatch")
 def dispatch():
     now = datetime.now(timezone.utc)
     with engine.begin() as c:
@@ -195,10 +178,9 @@ def dispatch():
                 .values(dispatch_lease=now + timedelta(minutes=3))
             )
     for jid in pending:
-        process.delay(jid)
+        process(jid)
 
 
-@queue.task(name="newspaper.schedule")
 def schedule():
     now = datetime.now(timezone.utc)
     with engine.begin() as c:

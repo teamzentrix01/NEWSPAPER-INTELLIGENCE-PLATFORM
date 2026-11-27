@@ -4,6 +4,7 @@ from PIL import Image
 import pymupdf as fitz
 from langdetect import detect, DetectorFactory, LangDetectException
 import os
+from functools import lru_cache
 from .db import (
     add,
     ads,
@@ -79,32 +80,57 @@ def regions(page, pix):
 
 
 def ocr_regions(page, pix):
-    from itertools import groupby
-    import pytesseract
+    import numpy as np
 
     img = Image.open(BytesIO(pix.tobytes("png")))
-    words = pytesseract.image_to_data(
-        img, lang=os.getenv("OCR_LANGS", "eng+hin"), output_type=pytesseract.Output.DICT, timeout=90
-    )
+    image = np.asarray(img.convert("RGB"))
+    engine = get_paddle_ocr()
+    if hasattr(engine, "predict"):
+        result = next(iter(engine.predict(image)), None)
+        if result is None:
+            return []
+        payload = getattr(result, "json", result)
+        payload = payload() if callable(payload) else payload
+        data = payload.get("res", payload)
+        texts = data.get("rec_texts", [])
+        scores = data.get("rec_scores", [])
+        boxes = data.get("rec_polys", data.get("dt_polys", []))
+    else:
+        result = engine.ocr(image, cls=False)
+        lines = result[0] if result else []
+        boxes = [line[0] for line in lines]
+        texts = [line[1][0] for line in lines]
+        scores = [line[1][1] for line in lines]
+
     items = []
-    indices = [i for i, t in enumerate(words["text"]) if t.strip()]
-    for _, group in groupby(indices, key=lambda i: (words["block_num"][i], words["par_num"][i])):
-        ids = list(group)
-        sx, sy = page.rect.width / img.width, page.rect.height / img.height
-        box = [
-            min(words["left"][i] for i in ids) * sx,
-            min(words["top"][i] for i in ids) * sy,
-            max(words["left"][i] + words["width"][i] for i in ids) * sx,
-            max(words["top"][i] + words["height"][i] for i in ids) * sy,
-        ]
-        items.append(
-            (
-                box,
-                " ".join(words["text"][i] for i in ids),
-                sum(float(words["conf"][i]) for i in ids) / len(ids) / 100,
-            )
-        )
+    sx, sy = page.rect.width / img.width, page.rect.height / img.height
+    for polygon, text, confidence in zip(boxes, texts, scores):
+        if not str(text).strip():
+            continue
+        xs = [float(point[0]) for point in polygon]
+        ys = [float(point[1]) for point in polygon]
+        items.append((
+            [min(xs) * sx, min(ys) * sy, max(xs) * sx, max(ys) * sy],
+            str(text).strip(),
+            float(confidence),
+        ))
     return items
+
+
+@lru_cache(maxsize=1)
+def get_paddle_ocr():
+    from inspect import signature
+    from paddleocr import PaddleOCR
+
+    options = {
+        "lang": os.getenv("PADDLEOCR_LANG", "hi"),
+        "use_doc_orientation_classify": False,
+        "use_doc_unwarping": False,
+        "use_textline_orientation": False,
+        "use_angle_cls": False,
+    }
+    supported = signature(PaddleOCR).parameters
+    return PaddleOCR(**{key: value for key, value in options.items() if key in supported})
 
 
 def reading_order(items, width):

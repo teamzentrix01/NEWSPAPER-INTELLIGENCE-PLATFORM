@@ -9,6 +9,9 @@ from pydantic import BaseModel, Field, ConfigDict
 from sqlalchemy import select, or_
 from sqlalchemy.exc import IntegrityError
 import os
+import threading
+import time
+from contextlib import asynccontextmanager
 from .db import (
     add,
     ads,
@@ -43,7 +46,30 @@ from . import ingest, storage, security
 from .intelligence import Finding
 from .extract import save_finding
 
-app = FastAPI(title="Newspaper Intelligence", version="1.0")
+def local_runner():
+    from .worker import dispatch, schedule
+
+    last_schedule = 0.0
+    while True:
+        try:
+            dispatch()
+            if time.monotonic() - last_schedule >= 60:
+                schedule()
+                last_schedule = time.monotonic()
+        except Exception:
+            import logging
+
+            logging.getLogger(__name__).exception("Local job runner failed")
+        time.sleep(2)
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    threading.Thread(target=local_runner, name="newspaper-local-worker", daemon=True).start()
+    yield
+
+
+app = FastAPI(title="Newspaper Intelligence", version="1.0", lifespan=lifespan)
 
 
 class Input(BaseModel):

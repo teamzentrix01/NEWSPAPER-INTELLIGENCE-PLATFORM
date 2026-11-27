@@ -97,12 +97,12 @@ class PipelineTest(unittest.TestCase):
             return actual(regions)
 
         with patch("app.intelligence.classify", side_effect=fail_once):
-            process.run(jid)
+            process(jid)
         state = self.req("GET", "jobs/" + jid).json()
         self.assertEqual((state["status"], state["done"]), ("failed", 1), state)
         self.req("POST", "jobs/" + jid + "/retry")
-        process.run(jid)
-        process.run(jid)
+        process(jid)
+        process(jid)
         state = self.req("GET", "jobs/" + jid).json()
         self.assertEqual((state["status"], state["done"]), ("completed", 2), state)
         pages = self.req("GET", f"newspapers/{pid}/pages").json()
@@ -151,7 +151,7 @@ class PipelineTest(unittest.TestCase):
         ev = self.req("GET", "evidence/" + co["contacts"][0]["id"]).json()
         self.assertEqual(ev[0]["quote"], "sales@example.org")
         r = self.req("POST", "reports/export", json={"newspaper_ids": [pid]}).json()
-        process.run(r["job_id"])
+        process(r["job_id"])
         report = self.req("GET", "reports/" + r["export_id"] + "/download")
         wb = load_workbook(io.BytesIO(report.content))
         self.assertEqual(len(wb.sheetnames), 8)
@@ -190,14 +190,14 @@ class PipelineTest(unittest.TestCase):
                 "interval_hours": 24,
             },
         ).json()
-        schedule.run()
+        schedule()
         history = self.req("GET", "sources/" + source["id"] + "/runs").json()
         self.assertEqual(len(history), 1)
         with patch("app.ingest.fetch_url", return_value=data):
-            process.run(history[0]["id"])
+            process(history[0]["id"])
         self.assertEqual(self.req("GET", "jobs/" + history[0]["id"]).json()["status"], "completed")
         self.req("PATCH", "sources/" + source["id"], json={"enabled": False})
-        schedule.run()
+        schedule()
         self.assertEqual(len(self.req("GET", "sources/" + source["id"] + "/runs").json()), 1)
 
     def test_viewer_permissions(self):
@@ -243,7 +243,7 @@ class PipelineTest(unittest.TestCase):
         data = d.tobytes(encryption=pymupdf.PDF_ENCRYPT_AES_256, owner_pw="owner", user_pw="reader")
         d.close()
         j = self.upload(data)["job_id"]
-        process.run(j)
+        process(j)
         state = self.req("GET", "jobs/" + j).json()
         self.assertEqual(state["status"], "failed")
         self.assertIn("Encrypted", state["errors"][0]["message"])

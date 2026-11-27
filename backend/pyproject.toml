@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "newspaper-intelligence-backend"
+version = "1.0.0"
+description = "FastAPI backend for newspaper intelligence extraction and review"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi==0.165.0",
+    "uvicorn==0.54.0",
+    "SQLAlchemy==2.0.58",
+    "alembic==1.20.1",
+    "psycopg[binary]==3.3.9",
+    "boto3==1.44.10",
+    "pymupdf==1.28.2",
+    "pdfplumber==0.11.9",
+    "paddleocr>=3,<4",
+    "paddlepaddle==3.2.0",
+    "numpy>=1.24,<2.4",
+    "Pillow>=9.1",
+    "langdetect==1.0.9",
+    "openpyxl==3.1.5",
+    "python-multipart==0.0.34",
+    "httpx==0.28.1",
+    "python-dotenv==1.2.1",
+]
+
+[tool.setuptools.packages.find]
+include = ["app*"]

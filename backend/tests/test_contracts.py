@@ -44,21 +44,22 @@ class ContractTest(unittest.TestCase):
         page = doc.new_page(width=200, height=100)
         page.set_rotation(90)
         pix = page.get_pixmap(matrix=pymupdf.Matrix(2, 2))
-        sample = {
-            "text": ["हिन्दी"],
-            "block_num": [1],
-            "par_num": [1],
-            "left": [10],
-            "top": [20],
-            "width": [40],
-            "height": [10],
-            "conf": ["96"],
+        from unittest.mock import Mock
+
+        result = Mock()
+        result.json = {
+            "res": {
+                "rec_texts": ["sample text"],
+                "rec_scores": [0.96],
+                "rec_polys": [[[10, 20], [50, 20], [50, 30], [10, 30]]],
+            }
         }
-        with patch("pytesseract.image_to_data", return_value=sample) as ocr:
+        engine = Mock()
+        engine.predict.return_value = [result]
+        with patch("app.extract.get_paddle_ocr", return_value=engine):
             items, method = regions(page, pix)
         self.assertEqual(method, "ocr")
-        self.assertEqual(items, [([5, 10, 25, 15], "हिन्दी", 0.96)])
-        self.assertEqual(ocr.call_args.kwargs["lang"], os.getenv("OCR_LANGS", "eng+hin"))
+        self.assertEqual(items, [([5, 10, 25, 15], "sample text", 0.96)])
         doc.close()
 
     def test_reading_order(self):

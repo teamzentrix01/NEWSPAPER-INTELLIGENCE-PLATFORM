@@ -17,9 +17,10 @@ def put(c, org, data, mime):
     prior = one(c, assets, assets.c.object_key == key)
     if prior:
         return prior["id"]
-    root = os.getenv("LOCAL_ASSET_ROOT")
+    local_mode = os.getenv("STORAGE_BACKEND", "local") != "s3"
+    root = Path(os.getenv("LOCAL_ASSET_ROOT", Path(__file__).resolve().parents[1] / "data" / "assets")) if local_mode else None
     if root:
-        path = Path(root) / key
+        path = root / key
         path.parent.mkdir(parents=True, exist_ok=True)
         from tempfile import NamedTemporaryFile
 
@@ -42,7 +43,8 @@ def put(c, org, data, mime):
 
 
 def read(asset):
-    root = os.getenv("LOCAL_ASSET_ROOT")
+    local_mode = os.getenv("STORAGE_BACKEND", "local") != "s3"
+    root = Path(os.getenv("LOCAL_ASSET_ROOT", Path(__file__).resolve().parents[1] / "data" / "assets")) if local_mode else None
     if root:
-        return (Path(root) / asset["object_key"]).read_bytes()
+        return (root / asset["object_key"]).read_bytes()
     return s3().get_object(Bucket=os.environ["S3_BUCKET"], Key=asset["object_key"])["Body"].read()

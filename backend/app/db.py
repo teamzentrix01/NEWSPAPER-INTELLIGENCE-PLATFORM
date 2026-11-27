@@ -2,7 +2,7 @@ import os
 from pathlib import Path
 from dotenv import load_dotenv
 from uuid import uuid4
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, event, select
 from .schema_v1 import (
     ads,
     aliases,
@@ -34,7 +34,23 @@ from .schema_v1 import (
 )
 
 load_dotenv(Path(__file__).resolve().parents[1] / ".env", override=False)
-engine = create_engine(os.environ["DATABASE_URL"], pool_pre_ping=True)
+local_data = Path(__file__).resolve().parents[1] / "data"
+database_url = os.getenv("DATABASE_URL", f"sqlite:///{(local_data / 'newspaper.db').as_posix()}")
+if database_url.startswith("sqlite"):
+    local_data.mkdir(parents=True, exist_ok=True)
+    engine = create_engine(
+        database_url,
+        connect_args={"check_same_thread": False, "timeout": 30},
+        pool_pre_ping=True,
+    )
+    @event.listens_for(engine, "connect")
+    def sqlite_connection(dbapi_connection, _connection_record):
+        dbapi_connection.execute("PRAGMA foreign_keys=ON")
+
+    with engine.connect() as connection:
+        connection.exec_driver_sql("PRAGMA journal_mode=WAL")
+else:
+    engine = create_engine(database_url, pool_pre_ping=True)
 
 
 def add(c, t, **values):
