@@ -29,7 +29,22 @@ from . import intelligence, storage
 DetectorFactory.seed = 0
 
 
+def usable_text(text):
+    """Reject PDF font-mapping garbage and force OCR for those pages."""
+    if not text:
+        return False
+    bad = sum(
+        ch in "�□■" or 0xE000 <= ord(ch) <= 0xF8FF or ord(ch) < 32 and ch not in "\n\t"
+        for ch in text
+    )
+    return sum(ch.isalnum() for ch in text) >= int(os.getenv("NATIVE_MIN_CHARS", "24")) and bad <= max(2, len(text) * 0.02)
+
+
+@lru_cache(maxsize=4096)
 def language(text):
+    # Language detection is relatively expensive.  A bounded prefix is
+    # sufficient for routing and keeps large newspaper jobs fast.
+    text = (text or "")[:800]
     if len(text.strip()) < 8:
         return "und"
     try:
@@ -48,9 +63,7 @@ def regions(page, pix):
         if not box.is_empty:
             native.append((list(box), txt.strip(), None))
     chars = "".join(t for _, t, _ in native)
-    if sum(ch.isalnum() for ch in chars) >= int(os.getenv("NATIVE_MIN_CHARS", "24")) and chars.count(
-        "�"
-    ) < max(1, len(chars) * 0.02):
+    if usable_text(chars):
         return native, "native"
     # Try a second native parser before paying the cost of OCR.
     import pdfplumber
@@ -60,9 +73,7 @@ def regions(page, pix):
         with pdfplumber.open(BytesIO(single.tobytes())) as alternate:
             p = alternate.pages[0]
             lines = p.extract_text_lines(return_chars=False)
-            if sum(ch.isalnum() for line in lines for ch in line["text"]) >= int(
-                os.getenv("NATIVE_MIN_CHARS", "24")
-            ):
+            if usable_text("\n".join(line["text"] for line in lines)):
                 return [
                     (
                         [
@@ -164,7 +175,10 @@ def reading_order(items, width):
 
 def extract_page(c, paper, pg, page):
     oid = paper["org_id"]
-    scale = min(2.0, 3200 / max(page.rect.width, page.rect.height))
+    # Keep renders/OCR bounded; very large scans otherwise make Tesseract
+    # spend most of the job time without improving block classification.
+    render_max = int(os.getenv("RENDER_MAX_PX", "2600"))
+    scale = min(2.0, render_max / max(page.rect.width, page.rect.height))
     pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
     data, method = regions(page, pix)
     for info in page.get_image_info():
@@ -176,6 +190,7 @@ def extract_page(c, paper, pg, page):
         data.append((list(region), "", None))
     ordered = reading_order(data, page.rect.width)
     txt = "\n".join(t for _, t, _ in ordered)
+    page_language = language(txt)
     image = storage.put(c, oid, pix.tobytes("png"), "image/png")
     change(
         c,
@@ -189,7 +204,7 @@ def extract_page(c, paper, pg, page):
         render_height=pix.height,
         image_id=image,
         method=method,
-        language=language(txt),
+        language=page_language,
         status="extracted",
     )
     for i, (box, text, confidence) in enumerate(ordered):
@@ -202,7 +217,7 @@ def extract_page(c, paper, pg, page):
             bbox=box,
             reading_order=i,
             text=text,
-            language=language(text),
+            language=page_language,
             confidence=confidence,
         )
 
@@ -409,7 +424,15 @@ def analyze_page(c, paper, pg):
     ordered = sorted(rows(c, blocks, blocks.c.page_id == pg["id"]), key=lambda b: b["reading_order"])
     for start in range(0, max(1, len(ordered)), 20):
         batch = ordered[start : start + 20]
-        payload = [{"text": b["text"], "bbox": b["bbox"]} for b in batch]
+        payload = [
+            {
+                "text": b["text"],
+                "bbox": b["bbox"],
+                "kind": b["kind"],
+                "confidence": b["confidence"],
+            }
+            for b in batch
+        ]
         if os.getenv("AI_BASE_URL") and any(b["kind"] == "image" for b in batch):
             import base64
 

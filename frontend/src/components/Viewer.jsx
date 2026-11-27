@@ -232,7 +232,7 @@ export default function Viewer({ initialPaper, initialPage }) {
                 Page {pg.number} ·{" "}
                 {task?.status?.replaceAll("_", " ") || "Extracted"}
               </div>
-              <p className="soft rounded-lg p-3 text-sm whitespace-pre-wrap">
+              <p className="viewerText soft rounded-lg p-3 text-sm whitespace-pre-wrap">
                 {b.text || "Image region"}
               </p>
               <label className="text-xs mu">

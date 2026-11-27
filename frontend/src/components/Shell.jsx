@@ -2,13 +2,27 @@
 import { useEffect, useState, useRef } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Newspaper, UserRound, X, LogOut } from "lucide-react";
+import {
+  Activity,
+  Building2,
+  Eye,
+  EyeOff,
+  FileUp,
+  History as HistoryIcon,
+  LayoutDashboard,
+  LogOut,
+  Newspaper,
+  ScanSearch,
+  UserRound,
+  X,
+} from "lucide-react";
 import { Session } from "../lib/platform";
 import { api } from "../lib/api";
 export default function Shell({ children }) {
   const [user, setUser] = useState(null),
     [modal, setModal] = useState(false),
     [busy, setBusy] = useState(false),
+    [showPassword, setShowPassword] = useState(false),
     [error, setError] = useState("");
   const dialog = useRef(null),
     authVersion = useRef(0);
@@ -35,6 +49,7 @@ export default function Shell({ children }) {
   }, [modal]);
   function openAccount() {
     setError("");
+    setShowPassword(false);
     setModal(true);
   }
   async function login(e) {
@@ -71,42 +86,43 @@ export default function Shell({ children }) {
     }
   }
   const pathname = usePathname();
+  const navItems = [
+    ["/", "Dashboard", LayoutDashboard],
+    ["/upload", "Upload newspaper", FileUp],
+    ["/viewer", "Page viewer", ScanSearch],
+    ["/ads", "Ads & companies", Building2],
+    ["/history", "My uploads", HistoryIcon],
+  ];
   return (
     <Session.Provider value={{ user, openAccount }}>
-      <header className="topbar">
-        <div className="shellwide topinner">
+      <div className="appFrame">
+        <aside className="sidebar">
           <Link href="/" className="brand">
-            <Newspaper size={22} />
-            Newspaper Intelligence
+            <span className="brandMark"><Newspaper size={20} /></span>
+            <span><strong>NewsIntel</strong><small>Editorial workspace</small></span>
           </Link>
-          <nav aria-label="Main navigation">
-            {[
-              ["/", "Dashboard"],
-              ["/upload", "Upload"],
-              ["/viewer", "Page viewer"],
-              ["/ads", "Ads & companies"],
-              ["/history", "My uploads"],
-            ].map(([url, title]) => (
-              <Link
-                key={url}
-                href={url}
-                aria-current={pathname === url ? "page" : undefined}
-              >
-                {title}
+          <div className="sideLabel">Workspace</div>
+          <nav aria-label="Main navigation" className="sideNav">
+            {navItems.map(([url, title, Icon]) => (
+              <Link key={url} href={url} aria-current={pathname === url ? "page" : undefined}>
+                <Icon size={18} /> <span>{title}</span>
               </Link>
             ))}
           </nav>
-          <button className="btn sec account" onClick={openAccount}>
-            <UserRound size={16} />
-            {user ? "My profile" : "Log in"}
-          </button>
+          <div className="sidebarBottom">
+            <div className="systemStatus"><span className="statusDot" /><span><strong>System online</strong><small>Local processing enabled</small></span></div>
+            <div className="sideFoot"><Activity size={14} /> Intelligence console</div>
+          </div>
+        </aside>
+        <div className="appMain">
+          <header className="topbar">
+            <div className="topinner shellwide">
+              <div className="topContext"><span className="eyebrow">NEWSPAPER INTELLIGENCE</span><span className="contextDivider" /><span className="contextPath">{navItems.find(([url]) => url === pathname)?.[1] || "Workspace"}</span></div>
+              <div className="topActions"><span className="liveChip"><span className="statusDot" /> Live</span><button className="btn sec account" onClick={openAccount}><UserRound size={16} /><span>{user ? "My profile" : "Log in"}</span></button></div>
+            </div>
+          </header>
+          <main className="shellwide content" key={user ? user.organization + user.email : "guest"}>{children}</main>
         </div>
-      </header>
-      <div
-        className="shellwide content"
-        key={user ? user.organization + user.email : "guest"}
-      >
-        {children}
       </div>
       {modal && (
         <dialog
@@ -156,12 +172,22 @@ export default function Shell({ children }) {
               </label>
               <label>
                 Password
-                <input
-                  required
-                  name="password"
-                  type="password"
-                  autoComplete="current-password"
-                />
+                <span className="passwordInput">
+                  <input
+                    required
+                    name="password"
+                    type={showPassword ? "text" : "password"}
+                    autoComplete="current-password"
+                  />
+                  <button
+                    type="button"
+                    className="passwordToggle"
+                    aria-label={showPassword ? "Hide password" : "Show password"}
+                    onClick={() => setShowPassword((visible) => !visible)}
+                  >
+                    {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+                  </button>
+                </span>
               </label>
               <button className="primary" disabled={busy}>
                 {busy ? "Signing in…" : "Log in"}
