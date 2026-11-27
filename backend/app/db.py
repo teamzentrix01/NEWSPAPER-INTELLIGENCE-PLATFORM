@@ -41,8 +41,8 @@ connect_args = (
     if database_url.startswith(("postgresql://", "postgresql+"))
     else {}
 )
-# Do not pin Neon to a manually resolved IP. Neon endpoints rotate/fail over;
-# forcing hostaddr can create repeated OperationalError after a reconnect.
+if os.getenv("DATABASE_HOSTADDR"):
+    connect_args["hostaddr"] = os.environ["DATABASE_HOSTADDR"]
 engine = create_engine(
     database_url,
     connect_args=connect_args,
