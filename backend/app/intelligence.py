@@ -50,11 +50,47 @@ class Findings(BaseModel):
     items: list[Finding]
 
 
+def local_classify(regions):
+    """Deterministic offline fallback for development and API-free deployments."""
+    strong_ad = re.compile(
+        r"\b(advertisement|advertorial|sponsored|sale|special offer|discount|admission open|apply now|buy now|book now|call now|visit us|download app|free trial|classified|recruitment|vacancy|property for sale|real estate|insurance plan|loan offer|showroom|dealer|ltd\.?|pvt\.?\s*ltd)\b|www\.|https?://|\b\S+@\S+\b|₹|rs\.?\s*\d",
+        re.I,
+    )
+    soft_ad = re.compile(
+        r"\b(contact|call|visit|email|price|offer|available|limited|services|hospital|school|college|bank|whatsapp|subscribe|registration|tender)\b",
+        re.I,
+    )
+    items = []
+    for index, region in enumerate(regions):
+        text = (region.get("text") or "").strip()
+        strong = bool(strong_ad.search(text))
+        soft_hits = len(soft_ad.findall(text))
+        short_promo = len(text.split()) <= 32 and region.get("kind") == "image"
+        category = "advertisement" if strong or soft_hits >= 2 or short_promo else "regular_news"
+        if category == "advertisement":
+            confidence = 0.82 if strong else (0.68 if soft_hits >= 2 else 0.58)
+        else:
+            confidence = 0.72 if len(text.split()) >= 8 else 0.60
+        headline = (text.splitlines()[0] if text else "Image region")[:180]
+        items.append(
+            Finding(
+                blocks=[index],
+                category=category,
+                headline=headline,
+                summary=text[:500],
+                score=55 if category == "advertisement" else 50,
+                reason="Offline rule-based classification; verify in review queue.",
+                confidence=confidence,
+            )
+        )
+    return items, "local", "rules-v1", {"method": "offline-rules"}
+
+
 def classify(regions):
     if not regions:
         return [], "layout-only", "none", {}
-    if not os.getenv("AI_BASE_URL"):
-        return [], "manual-review", "none", {}
+    if not os.getenv("AI_BASE_URL") or not os.getenv("AI_API_KEY"):
+        return local_classify(regions)
     model = os.environ["AI_MODEL"]
     schema = Findings.model_json_schema()
     payload = {

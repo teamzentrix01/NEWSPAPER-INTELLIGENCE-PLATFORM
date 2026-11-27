@@ -4,6 +4,7 @@ import hashlib
 from celery import Celery
 import pymupdf as fitz
 from sqlalchemy import select, func
+from sqlalchemy.exc import OperationalError
 from .db import (
     add,
     assets,
@@ -103,30 +104,41 @@ def process(jid):
                 rows(c, pages, pages.c.paper_id == paper["id"], pages.c.status != "completed"),
                 key=lambda pg: pg["number"],
             )
-            batch_size = max(1, int(os.getenv("PAGES_PER_TASK", "4")))
+            # Process a complete normal newspaper in one local task. This
+            # avoids repeated PDF/database setup for every four-page batch.
+            batch_size = max(1, int(os.getenv("PAGES_PER_TASK", str(ingest.MAX_PAGES))))
             page_list = unfinished[:batch_size]
         for pg in page_list:
             active = pg["id"]
             for stage in ("extract", "analyze"):
-                with engine.begin() as c:
-                    state = locked(c, jid)
-                    if state["status"] in ("failed", "completed"):
-                        return
-                    step = one(
-                        c,
-                        steps,
-                        steps.c.job_id == jid,
-                        steps.c.page_id == active,
-                        steps.c.stage == stage,
-                    )
-                    if step["status"] == "completed":
-                        continue
-                    if stage == "extract":
-                        extract_page(c, paper, pg, doc[pg["number"] - 1])
-                    else:
-                        analyze_page(c, paper, one(c, pages, pages.c.id == active))
-                    change(c, steps, step["id"], status="completed", attempts=step["attempts"] + 1)
-                    change(c, jobs, jid, stage=stage, done=state["done"] + int(stage == "analyze"))
+                for attempt in range(3):
+                    try:
+                        with engine.begin() as c:
+                            state = locked(c, jid)
+                            if state["status"] in ("failed", "completed"):
+                                return
+                            step = one(
+                                c,
+                                steps,
+                                steps.c.job_id == jid,
+                                steps.c.page_id == active,
+                                steps.c.stage == stage,
+                            )
+                            if step["status"] == "completed":
+                                break
+                            if stage == "extract":
+                                extract_page(c, paper, pg, doc[pg["number"] - 1])
+                            else:
+                                analyze_page(c, paper, one(c, pages, pages.c.id == active))
+                            change(c, steps, step["id"], status="completed", attempts=step["attempts"] + 1)
+                            change(c, jobs, jid, stage=stage, done=state["done"] + int(stage == "analyze"))
+                        break
+                    except OperationalError:
+                        if attempt == 2:
+                            raise
+                        import time
+
+                        time.sleep(1.5 * (attempt + 1))
         with engine.begin() as c:
             latest = locked(c, jid)
             if latest["status"] in ("failed", "completed"):
@@ -147,9 +159,7 @@ def process(jid):
             if j["status"] == "completed":
                 return
             msg = (
-                str(exc)[:400]
-                if isinstance(exc, (ValueError, fitz.FileDataError))
-                else type(exc).__name__
+                str(exc)[:400] or type(exc).__name__
             )
             add(c, errors, org_id=j["org_id"], job_id=jid, page_id=active, stage=stage, message=msg)
             change(c, jobs, jid, status="failed", stage=stage)

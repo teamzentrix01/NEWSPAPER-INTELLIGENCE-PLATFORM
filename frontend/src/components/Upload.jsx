@@ -15,6 +15,7 @@ export default function Upload() {
     [paperId, setPaperId] = useState(""),
     [message, setMessage] = useState(""),
     [busy, setBusy] = useState(false),
+    [retryNonce, setRetryNonce] = useState(0),
     ref = useRef(null);
   const [exportPaper, exportMessage, exportBusy] = useExport();
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
@@ -44,7 +45,7 @@ export default function Upload() {
       active = false;
       clearTimeout(timer);
     };
-  }, [jobId]);
+  }, [jobId, retryNonce]);
   async function submit() {
     if (!user) {
       openAccount();
@@ -258,8 +259,29 @@ export default function Upload() {
             {job?.done || 0} of {job?.total || 0} pages ·{" "}
             {job?.stage || "ingest"}
           </p>
-          {job?.errors?.at(-1) && (
+          {job?.status === "failed" && job.errors?.at(-1) && (
             <p role="alert">{job.errors.at(-1).message}</p>
+          )}
+          {job?.status === "failed" && (
+            <button
+              className="btn pri"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                setMessage("");
+                try {
+                  await api("jobs/" + jobId + "/retry", { method: "POST" });
+                  setJob({ ...job, status: "queued", errors: [] });
+                  setRetryNonce((n) => n + 1);
+                } catch (e) {
+                  setMessage(e.message);
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              Retry processing
+            </button>
           )}
           {job?.status === "completed" && (
             <div className="flex gap-2">

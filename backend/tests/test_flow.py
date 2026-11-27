@@ -18,14 +18,16 @@ os.environ["DATABASE_URL"] = os.getenv(
     "NEWSPAPER_TEST_DB", "sqlite:///" + str(Path(tmp.name) / "test.sqlite")
 )
 os.environ.update(
-    LOCAL_ASSET_ROOT=str(Path(tmp.name) / "assets"), SIGNING_SECRET="test-" * 10, AI_BASE_URL=""
+    LOCAL_ASSET_ROOT=str(Path(tmp.name) / "assets"),
+    SIGNING_SECRET="test-" * 10,
+    AI_BASE_URL="",
+    LOCAL_INLINE_PROCESSING="0",
 )
 from app.api import app
 from app.bootstrap import create
 from app.worker import process
 from app.intelligence import Finding
 from app.db import engine, one, jobs, steps, rows
-from app import extract
 
 
 def pdf():
@@ -87,22 +89,21 @@ class PipelineTest(unittest.TestCase):
         intake = self.upload(data)
         self.assertEqual(intake, self.upload(data))
         pid, jid = intake["newspaper_id"], intake["job_id"]
-        actual = extract.intelligence.classify
         calls = []
 
         def fail_once(regions):
             calls.append(1)
             if len(calls) == 2:
                 raise ValueError("Test provider unavailable")
-            return actual(regions)
+            return [], "manual-review", "none", {}
 
         with patch("app.intelligence.classify", side_effect=fail_once):
             process.run(jid)
-        state = self.req("GET", "jobs/" + jid).json()
-        self.assertEqual((state["status"], state["done"]), ("failed", 1), state)
-        self.req("POST", "jobs/" + jid + "/retry")
-        process.run(jid)
-        process.run(jid)
+            state = self.req("GET", "jobs/" + jid).json()
+            self.assertEqual((state["status"], state["done"]), ("failed", 1), state)
+            self.req("POST", "jobs/" + jid + "/retry")
+            process.run(jid)
+            process.run(jid)
         state = self.req("GET", "jobs/" + jid).json()
         self.assertEqual((state["status"], state["done"]), ("completed", 2), state)
         pages = self.req("GET", f"newspapers/{pid}/pages").json()

@@ -3,7 +3,7 @@ import json
 from datetime import date, datetime, timezone
 from uuid import UUID
 from typing import Literal
-from fastapi import FastAPI, Depends, HTTPException, UploadFile, File, Form, Query, Request, Response
+from fastapi import BackgroundTasks, FastAPI, Depends, HTTPException, UploadFile, File, Form, Query, Request, Response
 from fastapi.responses import StreamingResponse, RedirectResponse
 from pydantic import BaseModel, Field, ConfigDict
 from sqlalchemy import select, or_
@@ -247,12 +247,13 @@ def upload(
     name: str = Form(),
     edition: str | None = Form(None),
     publication_date: date | None = Form(None),
+    background_tasks: BackgroundTasks = None,
     u=Depends(edit),
 ):
     data = file.file.read(ingest.MAX_BYTES + 1)
     try:
         with engine.begin() as c:
-            return ingest.intake(
+            result = ingest.intake(
                 c,
                 u["org_id"],
                 name,
@@ -261,12 +262,17 @@ def upload(
                 data=data,
                 user_id=u["user_id"],
             )
+        if os.getenv("LOCAL_INLINE_PROCESSING", "0") == "1" and background_tasks:
+            from .worker import process
+
+            background_tasks.add_task(process, result["job_id"])
+        return result
     except ValueError as exc:
         raise HTTPException(422, str(exc))
 
 
 @app.post("/api/newspapers/ingest-url", status_code=202)
-def ingest_url(body: UrlIn, u=Depends(edit)):
+def ingest_url(body: UrlIn, background_tasks: BackgroundTasks = None, u=Depends(edit)):
     with engine.begin() as c:
         src = one(
             c,
@@ -277,7 +283,7 @@ def ingest_url(body: UrlIn, u=Depends(edit)):
         )
         if not src:
             raise HTTPException(422, "Register an authorized direct PDF source first")
-        return ingest.intake(
+        result = ingest.intake(
             c,
             u["org_id"],
             body.name,
@@ -286,6 +292,11 @@ def ingest_url(body: UrlIn, u=Depends(edit)):
             source=src,
             user_id=u["user_id"],
         )
+    if os.getenv("LOCAL_INLINE_PROCESSING", "0") == "1" and background_tasks:
+        from .worker import process
+
+        background_tasks.add_task(process, result["job_id"])
+    return result
 
 
 def list_route(path, t):
@@ -426,13 +437,17 @@ def events(jid: UUID, u=Depends(auth)):
 
 
 @app.post("/api/jobs/{jid}/retry", status_code=202)
-def retry(jid: UUID, u=Depends(edit)):
+def retry(jid: UUID, background_tasks: BackgroundTasks = None, u=Depends(edit)):
     with engine.begin() as c:
         state = scoped(c, jobs, jid, u["org_id"])
         if state["status"] != "failed":
             raise HTTPException(409, "Only failed jobs can be retried")
         change(c, jobs, str(jid), status="queued", dispatch_lease=None)
-        return {"job_id": str(jid)}
+    if os.getenv("LOCAL_INLINE_PROCESSING", "0") == "1" and background_tasks:
+        from .worker import process
+
+        background_tasks.add_task(process, str(jid))
+    return {"job_id": str(jid)}
 
 
 @app.get("/api/news/{aid}")
@@ -703,7 +718,7 @@ def review(rid: UUID, body: ReviewEdit, u=Depends(edit)):
 
 
 @app.post("/api/reports/export", status_code=202)
-def report(body: ReportIn, u=Depends(edit)):
+def report(body: ReportIn, background_tasks: BackgroundTasks = None, u=Depends(edit)):
     ids = list(dict.fromkeys(map(str, body.newspaper_ids)))
     with engine.begin() as c:
         for pid in ids:
@@ -720,6 +735,10 @@ def report(body: ReportIn, u=Depends(edit)):
             c, jobs, org_id=u["org_id"], export_id=eid, kind="export", status="queued", stage="export"
         )
         log(c, u, "report.request", eid)
+        if os.getenv("LOCAL_INLINE_PROCESSING", "0") == "1" and background_tasks:
+            from .worker import process
+
+            background_tasks.add_task(process, jid)
         return {"export_id": eid, "job_id": jid}
 
 
