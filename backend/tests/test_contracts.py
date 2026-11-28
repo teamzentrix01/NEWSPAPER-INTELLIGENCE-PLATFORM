@@ -60,6 +60,13 @@ class ContractTest(unittest.TestCase):
             items, method = regions(page, pix)
         self.assertEqual(method, "ocr")
         self.assertEqual(items, [([5, 10, 25, 15], "sample text", 0.96)])
+        import numpy as np
+
+        passed_pixels = engine.predict.call_args.args[0]
+        rendered_pixels = np.frombuffer(pix.samples_mv, dtype=np.uint8).reshape(
+            (pix.height, pix.width, pix.n)
+        )
+        self.assertTrue(np.array_equal(passed_pixels, rendered_pixels))
         doc.close()
 
     def test_reading_order(self):

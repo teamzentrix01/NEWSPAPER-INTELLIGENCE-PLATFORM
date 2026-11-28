@@ -22,6 +22,7 @@ os.environ.update(
     SIGNING_SECRET="test-" * 10,
     AI_BASE_URL="",
     LOCAL_INLINE_PROCESSING="0",
+    LOCAL_WORKER_ENABLED="0",
 )
 from app.api import app
 from app.bootstrap import create
@@ -102,17 +103,25 @@ class PipelineTest(unittest.TestCase):
         state = self.req("GET", "jobs/" + jid).json()
         self.assertEqual((state["status"], state["done"]), ("failed", 1), state)
         self.req("POST", "jobs/" + jid + "/retry")
-        process(jid)
+        # Keep this scenario in manual-review mode after retry so the test can
+        # exercise the review-to-finding workflow on both source pages.
+        with patch("app.intelligence.classify", return_value=([], "manual-review", "none", {})):
+            process(jid)
         process(jid)
         state = self.req("GET", "jobs/" + jid).json()
         self.assertEqual((state["status"], state["done"]), ("completed", 2), state)
+        metrics = self.req("GET", f"jobs/{jid}/metrics").json()
+        self.assertEqual(metrics["summary"]["successfully_processed_pages"], 2)
+        self.assertEqual(metrics["summary"]["native_text_pages"], 2)
+        self.assertEqual(len(metrics["pages"]), 2)
         pages = self.req("GET", f"newspapers/{pid}/pages").json()
         self.assertEqual(len(pages), 2)
         tasks = self.req("GET", "review-tasks").json()
         for page in pages:
             block = self.req("GET", f"pages/{page['id']}/blocks").json()["blocks"][0]
             self.assertEqual(page["method"], "native")
-            task = next(t for t in tasks if t["entity_id"] == block["id"])
+            task = next((t for t in tasks if t["entity_id"] == block["id"]), None)
+            self.assertIsNotNone(task, {"page": page["number"], "block_id": block["id"], "tasks": tasks})
             if page["number"] == 1:
                 f = dict(
                     blocks=[0],

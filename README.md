@@ -30,6 +30,84 @@ For each news item on a newspaper page, organize:
 
 The current data model has a general article `category`, `subcategory`, `section` and `summary`. The national/international distinction should be represented as a clearly named scope classification in the product taxonomy; it is not currently a dedicated database field. Likewise, advertiser audience/market is not currently a dedicated ad field. Treat these as product requirements for implementation rather than claiming they are already extracted fields.
 
+## Technical flow: PDF se record tak
+
+Yahan “scan” ka matlab uploaded newspaper PDF ke pages ko parse aur OCR karna hai. Har page ka original render aur extracted content database records se linked rehta hai, taaki admin result ko source page par verify kar sake.
+
+```mermaid
+flowchart TD
+    A[Admin PDF upload] --> B[FastAPI validation and SHA-256 deduplication]
+    B --> C[PDF asset storage and queued database job]
+    C --> D[Local background job runner]
+    D --> E[PyMuPDF page read and render]
+    E --> F{Usable embedded text?}
+    F -->|Yes| G[PyMuPDF text blocks]
+    F -->|No| H{Usable text from second parser?}
+    H -->|Yes| I[pdfplumber text lines]
+    H -->|No| J[PaddleOCR text and boxes]
+    G --> K[Normalize coordinates and reading order]
+    I --> K
+    J --> K
+    K --> L[Save page image, text blocks, coordinates and language]
+    L --> M{Cloud AI configured?}
+    M -->|Yes| N[Validate structured AI classification]
+    M -->|No| O[Offline keyword rules]
+    N --> P[Save news, ads, evidence and review tasks]
+    O --> P
+    P --> Q[Admin viewer, review and Excel reports]
+```
+
+### 1. Upload, validation aur queue
+
+Frontend PDF ko `POST /api/newspapers/upload` par bhejta hai. FastAPI PDF signature aur size check karta hai (`MAX_PDF_MB`, default 50 MB), phir SHA-256 hash banata hai. Ek hi organization mein same file dobara upload ho to duplicate newspaper/job create karne ke bajay pehle record ko reuse kiya jata hai. Nayi file ke liye `newspapers` aur `processing_jobs` records bante hain; job `queued` status se shuru hoti hai.
+
+File default local setup mein `backend/data/assets/` ke andar organization-scoped, content-addressed path par save hoti hai. Database mein file ki jagah asset reference, page metadata aur extracted entities store hote hain. Optional PostgreSQL aur S3-compatible storage backend configuration se use kiye ja sakte hain.
+
+### 2. PDF pages ka text extraction aur OCR
+
+FastAPI startup par local background thread start hota hai. Job dispatch cycle ke baad ye lagbhag 2 second rukta hai; scheduled sources ko lagbhag 60 second ke interval par check karta hai. Ek local runner jobs ko serially process karta hai, isliye active PDF processing khatam hone ke baad hi agli polling cycle chalti hai. Is local workflow mein Redis/Celery ki requirement nahi hai. Worker PDF ko PyMuPDF se kholta hai, encrypted ya empty PDF reject karta hai, aur `MAX_PAGES` limit (default 300) check karta hai.
+
+Har page par processing is order mein hoti hai:
+
+1. **Page render:** PyMuPDF page ka image render karta hai. Longest render side `RENDER_MAX_PX` se bounded hoti hai (default 2600 px), taaki large scans memory aur OCR time ko bahut na badhayein.
+2. **Native PDF text:** Pehle PDF ke embedded text aur uske block coordinates padhe jate hain. Agar text bahut kam ho ya font encoding se garbled ho, page ko reliable text nahi maana jata. Minimum threshold `NATIVE_MIN_CHARS` se configurable hai (default 24 alphanumeric characters).
+3. **Secondary parser:** Native text usable na ho to `pdfplumber` se lines aur unke coordinates nikale jate hain.
+4. **PaddleOCR fallback:** Dono text parsers se usable text na mile to rendered page PaddleOCR ko diya jata hai. OCR har recognized line ka text, confidence aur polygon coordinates deta hai. Default `PADDLEOCR_LANG=hi` Hindi ke saath English ke liye configured hai. Pehli OCR request par model files download ho sakti hain; model cache `PADDLE_PDX_CACHE_HOME` se set hota hai.
+5. **Reading order aur image regions:** Coordinates rotated/displayed page ke top-left origin ke hisaab se PDF points mein normalize hote hain. Reading-order logic columns/whitespace gutters ke hisaab se blocks ko arrange karta hai. Page mein embedded image regions ko bhi image blocks ke roop mein attach kiya ja sakta hai, kyunki unmein ad ya text ho sakta hai.
+
+System har page ka render, extracted full text, page width/height, rotation, render dimensions, language aur `native`/`ocr` extraction method save karta hai. Har content block ke saath bounding box aur, OCR se aane par, confidence save hoti hai. Viewer isi coordinate data se page par highlight draw karta hai. PDF point dimensions aur rendered pixel dimensions alag units hain; overlay banate waqt page/render width aur height ratios apply hote hain.
+
+### 3. News aur advertisement classification
+
+Extracted blocks ko groups mein classifier ko diya jata hai. Agar `.env` mein `AI_BASE_URL`, `AI_MODEL` aur `AI_API_KEY` configured hon, selected block text, bounding boxes aur zarurat par image-region crops multimodal chat-completions provider ko bheje ja sakte hain. Provider ka JSON versioned Pydantic contract se validate hota hai: source blocks exactly ek baar cover hone chahiye, aur advertiser/contact values source text mein honi chahiye. Provider unavailable ya invalid response ho to processing error job par record hota hai.
+
+Cloud AI configured na ho to project deterministic offline keyword rules chalata hai. Ye development/manual review ke liye fallback hai; ise nuanced news understanding ke barabar nahi samajhna chahiye. Low-confidence records review queue mein jate hain. Review task par admin original page, text, highlight aur extraction confidence dekhkar verify/correct kar sakta hai.
+
+Advertisement records page aur newspaper se linked hote hain. Ad bounding box se width, height, area aur page-share calculate hote hain; coordinates/dimensions PDF points par based hain. Crop, advertiser/company, headline, brand/product, offer, contact details aur source evidence store ho sakte hain. News records headline, category, summary, language, importance score/reason aur original paragraph blocks se linked hote hain.
+
+**Product requirement note:** Current schema mein article categories `regular_news`, `important_news`, `editorial` aur `sponsored` jaise hain. National/international scope aur ad ki intended audience abhi dedicated fields nahi hain. Inhe README mein desired product information ke roop mein document kiya gaya hai, extracted/current database fields ke roop mein nahi.
+
+### 4. Review, search aur export
+
+Dashboard, history, page viewer aur advertisements/companies views FastAPI ko same-origin `/api/*` requests bhejte hain. Next.js rewrite in requests ko `BACKEND_URL` (default `http://127.0.0.1:8000`) par forward karta hai. Login ke baad HTTP-only session cookie organization membership ke saath har request par verify hoti hai.
+
+Admin uncertain extraction ko page viewer mein verify karta hai. Reports endpoint newspaper IDs receive karke asynchronous export job banata hai. Worker Excel workbook mein overview, all news, important news, advertisements, company directory/history, page analysis aur review sheets banata hai. Workbook ke source links original page ya ad crop par wapas le jate hain.
+
+## Main technical components
+
+| Component | Kaam |
+| --- | --- |
+| Next.js (`frontend/`) | Admin UI, login, PDF upload, source-page viewer aur API proxy |
+| FastAPI (`backend/app/api.py`) | Auth, uploads, listing/search, page assets, review aur report endpoints |
+| SQLAlchemy + Alembic | Organization-scoped relational records, jobs aur schema migrations |
+| PyMuPDF + pdfplumber | PDF page rendering, native text/geometry extraction aur fallback parsing |
+| PaddleOCR + PaddlePaddle | Text image/scanned pages ke liye OCR fallback |
+| Local job runner (`backend/app/worker.py`) | Queue polling, page processing, scheduled source checks aur workbook generation |
+| Local filesystem / optional S3 | Original PDFs, page renders, ad crops aur generated workbooks |
+| Optional AI provider | Structured news/ad classification; absent ho to offline rules aur manual review |
+
+Detailed configuration, endpoint flow, database relationships aur setup commands ke liye [backend/README.md](backend/README.md) dekhein.
+
 ## Admin panel workflow
 
 1. **Upload** a newspaper PDF and enter its name, edition and publication date.

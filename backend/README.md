@@ -48,6 +48,16 @@ PyMuPDF supplies native text, spatial blocks, page renders and crops. PaddleOCR 
 
 Configure `AI_BASE_URL`, `AI_MODEL` and `AI_API_KEY` for a multimodal chat-completions service with JSON-object output. Selected region text, coordinates and limited-size image-region crops go to the provider. Outputs must pass the versioned extraction contract and reference every input region exactly once. Missing cloud configuration routes blocks into the manual review queue. A reviewer can submit a `finding` describing the block (local block index 0). Provider errors fail the analysis stage visibly after bounded attempts. Original page text, source blocks, extraction runs and correction history remain available.
 
+`RENDER_MAX_PX` controls the longest dimension of each viewer page image (default `2600`); it affects both the saved page render and OCR input, so verify OCR quality on representative scans before lowering it. OCR uses the existing process-local PaddleOCR model and passes PyMuPDF's RGB pixel buffer directly to inference to avoid a PNG/PIL/NumPy round trip. Calls to a shared model are serialized for safety. Native text remains the first route; pdfplumber and PaddleOCR are only used when native text is unusable.
+
+`LOCAL_WORKER_ENABLED` defaults to `1` and runs the built-in in-process queue worker. Set it to `0` for API-only/test processes where jobs are managed separately. The worker's polling loop now shuts down with the FastAPI lifespan.
+
+### Processing metrics
+
+After migration `alembic upgrade head`, each processed page records stage timings and counts in `processing_metrics`. Authenticated users can read them with `GET /api/jobs/{job_id}/metrics`; results are scoped to the caller's organization. The response includes page render, native extraction, secondary parsing, OCR model initialization/inference, reading order, classification, database cursor execution, storage, and total page times where applicable, plus extraction method and news/ad counts. Database timings cover driver cursor execution, not result fetching or transaction commit. The job record includes PDF opening, total elapsed time, and page metrics. Metrics are diagnostic and do not contain page text or credentials. Existing deployments need the new Alembic revision before processing jobs with this version.
+
+The XLSX exporter now bulk-loads pages, blocks, articles, paragraphs, ads, contacts, jobs and errors before building the workbook. It retains the existing eight worksheets and uses a bounded number of SQL queries instead of issuing lookups inside the page/record loops.
+
 ## Database relationships
 
 ```mermaid
@@ -86,6 +96,10 @@ python -m unittest discover -s tests -v
 The integration suite migrates a temporary SQLite database and uses private temporary filesystem assets. Set `NEWSPAPER_TEST_DB` to a disposable PostgreSQL URL to exercise the same flows on PostgreSQL. Tests invoke the processing functions directly without a broker. Live cloud inference, the external e-paper source and S3 storage require deployment credentials/services. The sample PDFs and mock responses exercise behavior; production accuracy requires independently annotated pages.
 
 ## Benchmark a deployment
+
+For an isolated, repeatable single-PDF run that leaves the configured database and asset store untouched, run `python tools/benchmark_pipeline.py path/to/sample.pdf --repeat 3`. Each repetition creates a temporary SQLite database and asset directory, processes the same PDF, generates the XLSX report, and reports wall time, peak working set, per-stage timings, report query count, extraction methods, and output counts. For an apples-to-apples comparison, use the same Python environment, machine, PDF, and repetition count on both revisions. OCR accuracy requires annotated scans; compare those separately with `python -m app.benchmark ORGANIZATION_UUID annotations.json`.
+
+The current local asset set only provides one four-page, native-searchable sample. Its benchmark checks that ad/news counts stay stable and exercises report generation, but it cannot measure PaddleOCR speed/accuracy, mixed Hindi/English scans, small-ad recall, or GPU behavior. Page processing remains serial because extraction and classification currently run inside write transactions and a single PaddleOCR model is shared; adding page-level concurrency before separating those writes or validating scan memory could increase lock contention or inference risk.
 
 Use a clean test organization for each throughput run. Set `BENCHMARK_TOKEN` to its analyst bearer token and run `python tools/load_workload.py path/to/representative_pdfs`. It submits 5–50 PDFs and reports completed pages, elapsed time, throughput and errors. Extraction runs capture provider token usage when returned. Apply your provider's billing rates for a deployment cost estimate.
 

@@ -4,6 +4,7 @@ from pathlib import Path
 from functools import lru_cache
 import boto3
 from .db import add, assets, one
+from .performance import measure
 
 
 @lru_cache
@@ -24,11 +25,13 @@ def put(c, org, data, mime):
         path.parent.mkdir(parents=True, exist_ok=True)
         from tempfile import NamedTemporaryFile
 
-        with NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
-            tmp.write(data)
-        os.replace(tmp.name, path)
+        with measure("image_file_write_seconds"):
+            with NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+                tmp.write(data)
+            os.replace(tmp.name, path)
     else:
-        s3().put_object(Bucket=os.environ["S3_BUCKET"], Key=key, Body=data, ContentType=mime)
+        with measure("image_file_write_seconds"):
+            s3().put_object(Bucket=os.environ["S3_BUCKET"], Key=key, Body=data, ContentType=mime)
     # Concurrent jobs can generate identical crops or renders.
     from sqlalchemy.exc import IntegrityError
 
@@ -46,5 +49,7 @@ def read(asset):
     local_mode = os.getenv("STORAGE_BACKEND", "local") != "s3"
     root = Path(os.getenv("LOCAL_ASSET_ROOT", Path(__file__).resolve().parents[1] / "data" / "assets")) if local_mode else None
     if root:
-        return (root / asset["object_key"]).read_bytes()
-    return s3().get_object(Bucket=os.environ["S3_BUCKET"], Key=asset["object_key"])["Body"].read()
+        with measure("asset_read_seconds"):
+            return (root / asset["object_key"]).read_bytes()
+    with measure("asset_read_seconds"):
+        return s3().get_object(Bucket=os.environ["S3_BUCKET"], Key=asset["object_key"])["Body"].read()

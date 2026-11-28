@@ -1,6 +1,7 @@
 import os
 from datetime import datetime, timezone, timedelta
 import hashlib
+import time
 import pymupdf as fitz
 from sqlalchemy import select, func
 from sqlalchemy.exc import OperationalError
@@ -19,10 +20,12 @@ from .db import (
     rows,
     sources,
     steps,
+    performance_metrics,
 )
 from . import storage, ingest
 from .extract import extract_page, analyze_page
 from .report import workbook
+from .performance import attach, current, detach, measure
 
 def locked(c, jid):
     return c.execute(select(jobs).where(jobs.c.id == jid).with_for_update()).mappings().one()
@@ -43,10 +46,14 @@ def prepare(c, j):
         change(c, papers, p["id"], asset_id=aid, file_hash=digest)
     else:
         data = storage.read(one(c, assets, assets.c.id == p["asset_id"]))
-    doc = fitz.open(stream=data, filetype="pdf")
+    with measure("pdf_open_seconds"):
+        doc = fitz.open(stream=data, filetype="pdf")
     if doc.needs_pass or not 0 < doc.page_count <= ingest.MAX_PAGES:
         doc.close()
         raise ValueError("Encrypted, empty or oversized page count")
+    metrics = current()
+    if metrics is not None:
+        metrics["total_pages"] = doc.page_count
     if p["total_pages"] is None:
         for n in range(1, doc.page_count + 1):
             pid = add(c, pages, org_id=p["org_id"], paper_id=p["id"], number=n, status="queued")
@@ -69,6 +76,10 @@ def process(jid):
     doc = None
     active = None
     stage = "ingest"
+    job_metrics = {"job_started_at": time.time()}
+    job_token = attach(job_metrics)
+    page_metrics = None
+    prior_elapsed = 0.0
     try:
         with engine.begin() as c:
             j = locked(c, jid)
@@ -77,9 +88,14 @@ def process(jid):
             if j["kind"] == "export":
                 stage = "export"
                 ex = one(c, exports, exports.c.id == j["export_id"])
-                aid = workbook(c, ex)
+                with measure("excel_generation_seconds"):
+                    aid = workbook(c, ex)
                 change(c, exports, ex["id"], status="completed", asset_id=aid)
                 change(c, jobs, jid, status="completed", stage=stage, done=1, total=1)
+                job_metrics["elapsed_seconds"] = time.time() - job_metrics.pop("job_started_at", time.time())
+                job_metrics["recorded_at"] = time.time()
+                add(c, performance_metrics, org_id=j["org_id"], job_id=jid,
+                    page_id=None, kind="job", data=job_metrics)
                 return
             paper, doc = prepare(c, j)
             if doc is None:
@@ -94,6 +110,19 @@ def process(jid):
             page_list = unfinished[:batch_size]
         for pg in page_list:
             active = pg["id"]
+            with engine.connect() as c:
+                previous = rows(c, performance_metrics,
+                    performance_metrics.c.job_id == jid,
+                    performance_metrics.c.page_id == active,
+                    performance_metrics.c.kind == "page")
+            prior_page = max(previous, key=lambda item: item["data"].get("recorded_at", 0))["data"] if previous else {}
+            page_metrics = dict(prior_page)
+            prior_elapsed = page_metrics.pop("elapsed_seconds", 0.0)
+            page_metrics.pop("recorded_at", None)
+            page_metrics.pop("failed", None)
+            page_metrics["page_number"] = pg["number"]
+            page_metrics["started_at"] = time.time()
+            page_token = attach(page_metrics)
             for stage in ("extract", "analyze"):
                 for attempt in range(3):
                     try:
@@ -116,13 +145,20 @@ def process(jid):
                                 analyze_page(c, paper, one(c, pages, pages.c.id == active))
                             change(c, steps, step["id"], status="completed", attempts=step["attempts"] + 1)
                             change(c, jobs, jid, stage=stage, done=state["done"] + int(stage == "analyze"))
+                            if stage == "analyze":
+                                stored_page_metrics = dict(page_metrics)
+                                stored_page_metrics["elapsed_seconds"] = prior_elapsed + time.time() - page_metrics["started_at"]
+                                stored_page_metrics.pop("started_at", None)
+                                stored_page_metrics["recorded_at"] = time.time()
+                                add(c, performance_metrics, org_id=paper["org_id"], job_id=jid,
+                                    page_id=active, kind="page", data=stored_page_metrics)
                         break
                     except OperationalError:
                         if attempt == 2:
                             raise
-                        import time
-
                         time.sleep(1.5 * (attempt + 1))
+            detach(page_token)
+            active = None
         with engine.begin() as c:
             latest = locked(c, jid)
             if latest["status"] in ("failed", "completed"):
@@ -137,6 +173,12 @@ def process(jid):
             else:
                 change(c, papers, paper["id"], status="completed")
                 change(c, jobs, jid, status="completed", stage="finished")
+        job_metrics["elapsed_seconds"] = time.time() - job_metrics["job_started_at"]
+        job_metrics.pop("job_started_at", None)
+        job_metrics["recorded_at"] = time.time()
+        with engine.begin() as c:
+            add(c, performance_metrics, org_id=j["org_id"], job_id=jid,
+                page_id=None, kind="job", data=job_metrics)
     except Exception as exc:
         with engine.begin() as c:
             j = locked(c, jid)
@@ -153,10 +195,20 @@ def process(jid):
                     c, steps, steps.c.job_id == jid, steps.c.page_id == active, steps.c.stage == stage
                 )
                 change(c, steps, step["id"], status="failed", attempts=step["attempts"] + 1)
+                if page_metrics is not None:
+                    page_metrics["elapsed_seconds"] = prior_elapsed + time.time() - page_metrics.pop("started_at", time.time())
+                    page_metrics["failed"] = True
+                    page_metrics["recorded_at"] = time.time()
+                    add(c, performance_metrics, org_id=j["org_id"],
+                        job_id=jid, page_id=active, kind="page", data=page_metrics)
             if j["paper_id"]:
                 change(c, papers, j["paper_id"], status="failed")
             if j["export_id"]:
                 change(c, exports, j["export_id"], status="failed")
+            job_metrics["elapsed_seconds"] = time.time() - job_metrics.pop("job_started_at", time.time())
+            job_metrics["recorded_at"] = time.time()
+            add(c, performance_metrics, org_id=j["org_id"], job_id=jid,
+                page_id=None, kind="job", data=job_metrics)
             import logging
 
             logging.getLogger(__name__).warning(
@@ -165,6 +217,7 @@ def process(jid):
     finally:
         if doc is not None:
             doc.close()
+        detach(job_token)
 
 
 def dispatch():

@@ -34,6 +34,7 @@ from .db import (
     merges,
     one,
     pages,
+    performance_metrics,
     papers,
     paragraphs,
     reviews,
@@ -46,11 +47,11 @@ from . import ingest, storage, security
 from .intelligence import Finding
 from .extract import save_finding
 
-def local_runner():
+def local_runner(stop_event=None):
     from .worker import dispatch, schedule
 
     last_schedule = 0.0
-    while True:
+    while stop_event is None or not stop_event.is_set():
         try:
             dispatch()
             if time.monotonic() - last_schedule >= 60:
@@ -60,13 +61,27 @@ def local_runner():
             import logging
 
             logging.getLogger(__name__).exception("Local job runner failed")
-        time.sleep(2)
+        if stop_event is not None:
+            stop_event.wait(2)
+        else:
+            time.sleep(2)
 
 
 @asynccontextmanager
 async def lifespan(_app):
-    threading.Thread(target=local_runner, name="newspaper-local-worker", daemon=True).start()
-    yield
+    stop_event = threading.Event()
+    thread = None
+    if os.getenv("LOCAL_WORKER_ENABLED", "1") == "1":
+        thread = threading.Thread(
+            target=local_runner, args=(stop_event,), name="newspaper-local-worker", daemon=True
+        )
+        thread.start()
+    try:
+        yield
+    finally:
+        stop_event.set()
+        if thread is not None:
+            thread.join(timeout=5)
 
 
 app = FastAPI(title="Newspaper Intelligence", version="1.0", lifespan=lifespan)
@@ -441,6 +456,66 @@ def job(jid: UUID, u=Depends(auth)):
         record = scoped(c, jobs, jid, u["org_id"])
         record["errors"] = rows(c, errors, errors.c.job_id == str(jid))
         return record
+
+
+@app.get("/api/jobs/{jid}/metrics")
+def job_metrics(jid: UUID, u=Depends(auth)):
+    """Return organization-scoped page timings and a compact processing summary."""
+    with engine.connect() as c:
+        scoped(c, jobs, jid, u["org_id"])
+        records = rows(
+            c,
+            performance_metrics,
+            performance_metrics.c.job_id == str(jid),
+            performance_metrics.c.org_id == u["org_id"],
+        )
+    latest = {}
+    job_record = None
+    job_elapsed = 0.0
+    for record in records:
+        if record["kind"] == "job":
+            job_elapsed += record["data"].get("elapsed_seconds", 0.0)
+            if (
+                job_record is None
+                or record["data"].get("recorded_at", 0) >= job_record.get("recorded_at", 0)
+            ):
+                job_record = record["data"]
+        elif (
+            record["page_id"] not in latest
+            or record["data"].get("recorded_at", 0)
+            >= latest[record["page_id"]]["data"].get("recorded_at", 0)
+        ):
+            latest[record["page_id"]] = record
+    page_items = sorted(
+        (dict(page_id=key, **value["data"]) for key, value in latest.items()),
+        key=lambda item: item.get("page_number", 0),
+    )
+    methods = {}
+    for item in page_items:
+        method = item.get("method") or "unknown"
+        methods[method] = methods.get(method, 0) + 1
+    elapsed = [item["elapsed_seconds"] for item in page_items if "elapsed_seconds" in item]
+    failed_pages = sum(bool(item.get("failed")) for item in page_items)
+    totals = {}
+    for item in page_items:
+        for key, value in item.items():
+            if key.endswith("_seconds") and key != "elapsed_seconds" and isinstance(value, (int, float)):
+                totals[key] = totals.get(key, 0.0) + value
+    summary = {
+        "total_pages": (job_record or {}).get("total_pages", len(page_items)),
+        "successfully_processed_pages": len(page_items) - failed_pages,
+        "native_text_pages": methods.get("native", 0),
+        "ocr_pages": methods.get("ocr", 0),
+        "failed_pages": failed_pages,
+        "pending_pages": max(0, (job_record or {}).get("total_pages", len(page_items)) - len(page_items)),
+        "advertisements_detected": sum(p.get("advertisement_count", 0) for p in page_items),
+        "news_records_detected": sum(p.get("news_count", 0) for p in page_items),
+        "ai_classification_requests": sum(p.get("ai_classification_requests", 0) for p in page_items),
+        "total_processing_seconds": job_elapsed or None,
+        "average_page_seconds": sum(elapsed) / len(elapsed) if elapsed else None,
+        "stage_seconds": totals,
+    }
+    return {"summary": summary, "pages": page_items, "job": job_record}
 
 
 @app.get("/api/jobs/{jid}/events")

@@ -41,7 +41,16 @@ export default function Viewer({ initialPaper, initialPage }) {
     !!pg,
   );
   const [tasks, e4] = useRead(() => all("review-tasks"), [version]);
-  const shown = (sheet?.blocks || []).filter(
+  // useRead clears asynchronously in its effect, so ignore the previous page's
+  // response during the render before that effect runs.
+  const pageSheet = sheet?.page?.id === pg?.id ? sheet : null;
+  const pageMeta = pageSheet?.page || pg;
+  const pageWidth = Number(pageMeta?.width);
+  const pageHeight = Number(pageMeta?.height);
+  const hasPageSize =
+    Number.isFinite(pageWidth) && pageWidth > 0 &&
+    Number.isFinite(pageHeight) && pageHeight > 0;
+  const shown = (pageSheet?.blocks || []).filter(
     (b) => filter === "All" || type(b.kind) === filter,
   );
   const b = shown.find((x) => x.id === selected) || shown[0],
@@ -165,7 +174,7 @@ export default function Viewer({ initialPaper, initialPage }) {
             className="relative soft mx-auto rounded overflow-hidden"
             style={{
               aspectRatio:
-                pg?.width && pg.height ? pg.width + "/" + pg.height : "3/4",
+                hasPageSize ? pageWidth + "/" + pageHeight : "3/4",
               maxWidth: 520,
             }}
           >
@@ -182,8 +191,13 @@ export default function Viewer({ initialPaper, initialPage }) {
                   : "Log in to view source pages."}
               </p>
             )}
-            {shown.map((x) => {
-              const [l, t, r, bt] = x.bbox;
+            {hasPageSize && shown.map((x) => {
+              if (
+                !Array.isArray(x.bbox) ||
+                x.bbox.length !== 4 ||
+                !x.bbox.every((value) => Number.isFinite(Number(value)))
+              ) return null;
+              const [l, t, r, bt] = x.bbox.map(Number);
               const c = colors[type(x.kind)];
               return (
                 <button
@@ -195,10 +209,10 @@ export default function Viewer({ initialPaper, initialPage }) {
                   className="absolute rounded"
                   onClick={() => sel(x.id)}
                   style={{
-                    left: (100 * l) / pg.width + "%",
-                    top: (100 * t) / pg.height + "%",
-                    width: (100 * (r - l)) / pg.width + "%",
-                    height: (100 * (bt - t)) / pg.height + "%",
+                    left: (100 * l) / pageWidth + "%",
+                    top: (100 * t) / pageHeight + "%",
+                    width: (100 * (r - l)) / pageWidth + "%",
+                    height: (100 * (bt - t)) / pageHeight + "%",
                     border: "2px solid " + c,
                     background: c + (b?.id === x.id ? "40" : "14"),
                   }}

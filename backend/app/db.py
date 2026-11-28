@@ -2,7 +2,8 @@ import os
 from pathlib import Path
 from dotenv import load_dotenv
 from uuid import uuid4
-from sqlalchemy import create_engine, event, select
+from time import perf_counter
+from sqlalchemy import create_engine, event, select, Table, Column, String, ForeignKey, DateTime, func, Uuid, MetaData
 from .schema_v1 import (
     ads,
     aliases,
@@ -32,6 +33,20 @@ from .schema_v1 import (
     steps,
     users,
 )
+from . import performance
+
+# Kept outside the immutable baseline metadata; created in migration 0002.
+performance_metrics = Table(
+    "processing_metrics",
+    MetaData(),
+    Column("id", Uuid(as_uuid=False), primary_key=True),
+    Column("org_id", Uuid(as_uuid=False), ForeignKey("organizations.id"), nullable=False, index=True),
+    Column("job_id", Uuid(as_uuid=False), ForeignKey("processing_jobs.id"), nullable=False, index=True),
+    Column("page_id", Uuid(as_uuid=False), ForeignKey("newspaper_pages.id"), nullable=True, index=True),
+    Column("kind", String, nullable=False),
+    Column("data", doc, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+)
 
 load_dotenv(Path(__file__).resolve().parents[1] / ".env", override=False)
 local_data = Path(__file__).resolve().parents[1] / "data"
@@ -51,6 +66,19 @@ if database_url.startswith("sqlite"):
         connection.exec_driver_sql("PRAGMA journal_mode=WAL")
 else:
     engine = create_engine(database_url, pool_pre_ping=True)
+
+
+@event.listens_for(engine, "before_cursor_execute")
+def _start_query_timer(_conn, _cursor, _statement, _parameters, context, _many):
+    context._perf_started = perf_counter()
+
+
+@event.listens_for(engine, "after_cursor_execute")
+def _finish_query_timer(_conn, _cursor, _statement, _parameters, context, _many):
+    metrics = performance.current()
+    started = getattr(context, "_perf_started", None)
+    if metrics is not None and started is not None:
+        metrics["database_execute_seconds"] = metrics.get("database_execute_seconds", 0.0) + perf_counter() - started
 
 
 def add(c, t, **values):

@@ -5,6 +5,7 @@ import pymupdf as fitz
 from langdetect import detect, DetectorFactory, LangDetectException
 import os
 from functools import lru_cache
+from threading import Lock
 from .db import (
     add,
     ads,
@@ -25,8 +26,11 @@ from .db import (
     runs,
 )
 from . import intelligence, storage
+from .performance import current, measure
 
 DetectorFactory.seed = 0
+_ocr_init_lock = Lock()
+_ocr_inference_lock = Lock()
 
 
 def usable_text(text):
@@ -56,48 +60,58 @@ def language(text):
 def regions(page, pix):
     # Convert unrotated PDF text boxes into the displayed page coordinate system.
     native = []
-    for x0, y0, x1, y1, txt, *tail in page.get_text("blocks"):
-        if tail[-1] != 0 or not txt.strip():
-            continue
-        box = (fitz.Rect(x0, y0, x1, y1) * page.rotation_matrix) & page.rect
-        if not box.is_empty:
-            native.append((list(box), txt.strip(), None))
+    with measure("native_text_seconds"):
+        for x0, y0, x1, y1, txt, *tail in page.get_text("blocks"):
+            if tail[-1] != 0 or not txt.strip():
+                continue
+            box = (fitz.Rect(x0, y0, x1, y1) * page.rotation_matrix) & page.rect
+            if not box.is_empty:
+                native.append((list(box), txt.strip(), None))
     chars = "".join(t for _, t, _ in native)
     if usable_text(chars):
         return native, "native"
     # Try a second native parser before paying the cost of OCR.
     import pdfplumber
 
-    with fitz.open() as single:
-        single.insert_pdf(page.parent, from_page=page.number, to_page=page.number)
-        with pdfplumber.open(BytesIO(single.tobytes())) as alternate:
-            p = alternate.pages[0]
-            lines = p.extract_text_lines(return_chars=False)
-            if usable_text("\n".join(line["text"] for line in lines)):
-                return [
-                    (
-                        [
-                            line["x0"] - p.bbox[0],
-                            line["top"] - p.bbox[1],
-                            line["x1"] - p.bbox[0],
-                            line["bottom"] - p.bbox[1],
-                        ],
-                        line["text"],
-                        None,
-                    )
-                    for line in lines
-                ], "native"
+    with measure("secondary_parse_seconds"):
+        with fitz.open() as single:
+            single.insert_pdf(page.parent, from_page=page.number, to_page=page.number)
+            with pdfplumber.open(BytesIO(single.tobytes())) as alternate:
+                p = alternate.pages[0]
+                lines = p.extract_text_lines(return_chars=False)
+                if usable_text("\n".join(line["text"] for line in lines)):
+                    return [
+                        (
+                            [
+                                line["x0"] - p.bbox[0],
+                                line["top"] - p.bbox[1],
+                                line["x1"] - p.bbox[0],
+                                line["bottom"] - p.bbox[1],
+                            ],
+                            line["text"],
+                            None,
+                        )
+                        for line in lines
+                    ], "native"
     return ocr_regions(page, pix), "ocr"
 
 
 def ocr_regions(page, pix):
     import numpy as np
 
-    img = Image.open(BytesIO(pix.tobytes("png")))
-    image = np.asarray(img.convert("RGB"))
-    engine = get_paddle_ocr()
+    # PyMuPDF renders RGB when alpha=False. Feed those pixels directly to
+    # PaddleOCR instead of encoding PNG, decoding it with PIL, then converting
+    # it to RGB and NumPy for every scanned page.
+    rgb = pix if pix.n == 3 else fitz.Pixmap(fitz.csRGB, pix)
+    image = np.frombuffer(rgb.samples_mv, dtype=np.uint8).reshape(
+        (rgb.height, rgb.width, rgb.n)
+    )
+    with measure("ocr_model_init_seconds"):
+        engine = get_paddle_ocr()
     if hasattr(engine, "predict"):
-        result = next(iter(engine.predict(image)), None)
+        with measure("ocr_inference_seconds"):
+            with _ocr_inference_lock:
+                result = next(iter(engine.predict(image)), None)
         if result is None:
             return []
         payload = getattr(result, "json", result)
@@ -107,14 +121,16 @@ def ocr_regions(page, pix):
         scores = data.get("rec_scores", [])
         boxes = data.get("rec_polys", data.get("dt_polys", []))
     else:
-        result = engine.ocr(image, cls=False)
+        with measure("ocr_inference_seconds"):
+            with _ocr_inference_lock:
+                result = engine.ocr(image, cls=False)
         lines = result[0] if result else []
         boxes = [line[0] for line in lines]
         texts = [line[1][0] for line in lines]
         scores = [line[1][1] for line in lines]
 
     items = []
-    sx, sy = page.rect.width / img.width, page.rect.height / img.height
+    sx, sy = page.rect.width / rgb.width, page.rect.height / rgb.height
     for polygon, text, confidence in zip(boxes, texts, scores):
         if not str(text).strip():
             continue
@@ -133,15 +149,18 @@ def get_paddle_ocr():
     from inspect import signature
     from paddleocr import PaddleOCR
 
-    options = {
-        "lang": os.getenv("PADDLEOCR_LANG", "hi"),
-        "use_doc_orientation_classify": False,
-        "use_doc_unwarping": False,
-        "use_textline_orientation": False,
-        "use_angle_cls": False,
-    }
-    supported = signature(PaddleOCR).parameters
-    return PaddleOCR(**{key: value for key, value in options.items() if key in supported})
+    # The explicit lock prevents duplicate large model loads if page workers
+    # are introduced or invoke the OCR path concurrently.
+    with _ocr_init_lock:
+        options = {
+            "lang": os.getenv("PADDLEOCR_LANG", "hi"),
+            "use_doc_orientation_classify": False,
+            "use_doc_unwarping": False,
+            "use_textline_orientation": False,
+            "use_angle_cls": False,
+        }
+        supported = signature(PaddleOCR).parameters
+        return PaddleOCR(**{key: value for key, value in options.items() if key in supported})
 
 
 def reading_order(items, width):
@@ -179,7 +198,8 @@ def extract_page(c, paper, pg, page):
     # spend most of the job time without improving block classification.
     render_max = int(os.getenv("RENDER_MAX_PX", "2600"))
     scale = min(2.0, render_max / max(page.rect.width, page.rect.height))
-    pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
+    with measure("render_seconds"):
+        pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
     data, method = regions(page, pix)
     for info in page.get_image_info():
         region = (fitz.Rect(info["bbox"]) * page.rotation_matrix) & page.rect
@@ -188,7 +208,12 @@ def extract_page(c, paper, pg, page):
         if data and region.get_area() > page.rect.get_area() * 0.85:
             continue
         data.append((list(region), "", None))
-    ordered = reading_order(data, page.rect.width)
+    with measure("reading_order_seconds"):
+        ordered = reading_order(data, page.rect.width)
+    metrics = current()
+    if metrics is not None:
+        metrics["method"] = method
+        metrics["block_count"] = len(ordered)
     txt = "\n".join(t for _, t, _ in ordered)
     page_language = language(txt)
     image = storage.put(c, oid, pix.tobytes("png"), "image/png")
@@ -421,6 +446,10 @@ def save_finding(c, paper, pg, rs, f, run):
 
 
 def analyze_page(c, paper, pg):
+    metrics = current()
+    if metrics is not None:
+        metrics["advertisement_count"] = 0
+        metrics["news_count"] = 0
     ordered = sorted(rows(c, blocks, blocks.c.page_id == pg["id"]), key=lambda b: b["reading_order"])
     for start in range(0, max(1, len(ordered)), 20):
         batch = ordered[start : start + 20]
@@ -454,7 +483,13 @@ def analyze_page(c, paper, pg):
                     item["image"] = (
                         "data:image/jpeg;base64," + base64.b64encode(stream.getvalue()).decode()
                     )
-        findings, provider, model, raw = intelligence.classify(payload)
+        with measure("ai_classification_seconds"):
+            findings, provider, model, raw = intelligence.classify(payload)
+        metrics = current()
+        if metrics is not None:
+            metrics["classification_batches"] = metrics.get("classification_batches", 0) + 1
+            if provider == "cloud":
+                metrics["ai_classification_requests"] = metrics.get("ai_classification_requests", 0) + 1
         run = add(
             c,
             runs,
@@ -478,4 +513,7 @@ def analyze_page(c, paper, pg):
                 )
         for f in findings:
             save_finding(c, paper, pg, [batch[n] for n in f.blocks], f, run)
+            if metrics is not None:
+                key = "advertisement_count" if f.category == "advertisement" else "news_count"
+                metrics[key] += 1
     change(c, pages, pg["id"], status="completed")
