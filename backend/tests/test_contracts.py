@@ -5,6 +5,30 @@ from app import intelligence
 
 
 class ContractTest(unittest.TestCase):
+    def test_offline_ad_evidence(self):
+        regions = [
+            {"kind": "image", "text": ""},
+            {"kind": "text", "text": "The hospital and school held a public meeting."},
+            {"kind": "text", "text": "विशेष ऑफर — अभी खरीदें"},
+            {"kind": "text", "text": "Book now for a free trial"},
+        ]
+        findings, *_ = intelligence.local_classify(regions)
+        self.assertEqual([(f.blocks, f.category) for f in findings], [
+            ([1], "regular_news"), ([2], "advertisement"), ([3], "advertisement"),
+        ])
+
+    def test_findings_are_split_per_source_block(self):
+        regions = [
+            {"text": "पहला समाचार भाग", "bbox": [0, 0, 10, 10]},
+            {"text": "दूसरा समाचार भाग", "bbox": [10, 0, 20, 10]},
+        ]
+        grouped = intelligence.Finding(
+            blocks=[0, 1], category="regular_news", headline="combined", confidence=0.9
+        )
+        split = intelligence.split_findings([grouped], regions)
+        self.assertEqual([finding.blocks for finding in split], [[0], [1]])
+        self.assertEqual([finding.headline for finding in split], ["पहला समाचार भाग", "दूसरा समाचार भाग"])
+
     @patch.dict(
         os.environ,
         {
@@ -61,6 +85,15 @@ class ContractTest(unittest.TestCase):
         self.assertEqual(method, "ocr")
         self.assertEqual(items, [([5, 10, 25, 15], "sample text", 0.96)])
         doc.close()
+
+    def test_pdf_text_repair_preserves_hindi_and_rejects_glyph_garbage(self):
+        from app.extract import corrupted_text, repair_text, usable_text
+
+        mojibake = "à¤®à¥‚à¤² à¤ªà¤¾à¤ "
+        self.assertIn("मूल", repair_text(mojibake))
+        self.assertFalse(corrupted_text(mojibake))
+        self.assertFalse(usable_text("WXÛƒXYZÛƒ text " * 4))
+        self.assertTrue(usable_text("The city council approved the budget today. " * 2))
 
     def test_reading_order(self):
         from app.extract import reading_order

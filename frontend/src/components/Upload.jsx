@@ -27,17 +27,27 @@ export default function Upload() {
   useEffect(() => {
     if (!jobId) return;
     let active = true,
-      timer;
+      timer,
+      retryDelay = 2200;
     async function poll() {
       try {
         const j = await api("jobs/" + jobId);
         if (!active) return;
+        retryDelay = 2200;
+        setMessage("");
         setJob(j);
         if (j.stage?.startsWith("duplicate:")) setPaperId(j.stage.slice(10));
         if (!["failed", "completed"].includes(j.status))
           timer = setTimeout(poll, 2200);
       } catch (e) {
-        if (active) setMessage(e.message);
+        if (!active) return;
+        if (e.status && e.status < 500) {
+          setMessage(e.message);
+          return;
+        }
+        retryDelay = Math.min(15000, retryDelay * 2);
+        setMessage("Connection interrupted. Reconnecting to check job progress…");
+        timer = setTimeout(poll, retryDelay);
       }
     }
     poll();

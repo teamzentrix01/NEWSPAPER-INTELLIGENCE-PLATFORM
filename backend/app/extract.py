@@ -5,6 +5,7 @@ import pymupdf as fitz
 from langdetect import detect, DetectorFactory, LangDetectException
 import os
 from functools import lru_cache
+from pathlib import Path
 from .db import (
     add,
     ads,
@@ -29,9 +30,49 @@ from . import intelligence, storage
 DetectorFactory.seed = 0
 
 
+# PDF text streams are sometimes decoded with a legacy font map instead of
+# Unicode.  That produces strings such as ``à¤®à¥‚à¤²`` or short glyph-map
+# garbage like ``WXÛ``.  Passing those strings to the classifier gives clear
+# looking records with unusable text, so detect and repair them before OCR.
+MOJIBAKE_MARKERS = set("ÃÂâðï¤�ÛƒŸ�")
+
+
+def repair_text(text):
+    """Return the best Unicode representation of text extracted from a PDF."""
+    value = (text or "").replace("\x00", "").replace("\r\n", "\n")
+    candidates = [value]
+    for encoding in ("latin1", "cp1252"):
+        try:
+            candidates.append(value.encode(encoding).decode("utf-8"))
+        except (UnicodeEncodeError, UnicodeDecodeError):
+            pass
+
+    def score(candidate):
+        devanagari = sum("\u0900" <= ch <= "\u097f" for ch in candidate)
+        mojibake = sum(ch in MOJIBAKE_MARKERS or 0x80 <= ord(ch) <= 0x9F for ch in candidate)
+        replacement = candidate.count("�")
+        readable = sum(ch.isalnum() or ch.isspace() or ch in ".,;:!?-()/%₹" for ch in candidate)
+        return devanagari * 8 + readable - mojibake * 12 - replacement * 30
+
+    return max(candidates, key=score).strip()
+
+
+def corrupted_text(text):
+    """Identify native PDF output that should be replaced by OCR."""
+    value = text or ""
+    repaired = repair_text(value)
+    if repaired != value and sum("\u0900" <= ch <= "\u097f" for ch in repaired) >= 2:
+        return False
+    weird = sum(ch in MOJIBAKE_MARKERS or 0x80 <= ord(ch) <= 0x9F for ch in value)
+    devanagari = sum("\u0900" <= ch <= "\u097f" for ch in value)
+    return value.count("�") or devanagari == 0 and weird >= 2
+
+
 def usable_text(text):
     """Reject PDF font-mapping garbage and force OCR for those pages."""
     if not text:
+        return False
+    if corrupted_text(text):
         return False
     bad = sum(
         ch in "�□■" or 0xE000 <= ord(ch) <= 0xF8FF or ord(ch) < 32 and ch not in "\n\t"
@@ -61,9 +102,9 @@ def regions(page, pix):
             continue
         box = (fitz.Rect(x0, y0, x1, y1) * page.rotation_matrix) & page.rect
         if not box.is_empty:
-            native.append((list(box), txt.strip(), None))
+            native.append((list(box), repair_text(txt), None))
     chars = "".join(t for _, t, _ in native)
-    if usable_text(chars):
+    if usable_text(chars) and not any(corrupted_text(t) for _, t, _ in native):
         return native, "native"
     # Try a second native parser before paying the cost of OCR.
     import pdfplumber
@@ -73,7 +114,9 @@ def regions(page, pix):
         with pdfplumber.open(BytesIO(single.tobytes())) as alternate:
             p = alternate.pages[0]
             lines = p.extract_text_lines(return_chars=False)
-            if usable_text("\n".join(line["text"] for line in lines)):
+            if usable_text("\n".join(line["text"] for line in lines)) and not any(
+                corrupted_text(repair_text(line["text"])) for line in lines
+            ):
                 return [
                     (
                         [
@@ -82,11 +125,28 @@ def regions(page, pix):
                             line["x1"] - p.bbox[0],
                             line["bottom"] - p.bbox[1],
                         ],
-                        line["text"],
+                        repair_text(line["text"]),
                         None,
                     )
                     for line in lines
                 ], "native"
+    # Local bilingual models allow recovery even when Paddle model downloads
+    # are unavailable. Full OCR ignores the broken embedded font mapping.
+    langs = os.getenv("OCR_LANGS", "eng+hin")
+    tessdata = Path(__file__).resolve().parents[1] / "data" / "tessdata"
+    if native and not os.getenv("PADDLEOCR_LANG") and all(
+        (tessdata / (lang + ".traineddata")).is_file() for lang in langs.split("+")
+    ):
+        tp = page.get_textpage_ocr(language=langs, tessdata=str(tessdata), full=True,
+                                   dpi=max(72, round(72 * pix.width / page.rect.width)))
+        recognized = []
+        for x, y, r, b, value, _, kind in page.get_text("blocks", textpage=tp):
+            if kind == 0 and value.strip():
+                box = (fitz.Rect(x, y, r, b) * page.rotation_matrix) & page.rect
+                if not box.is_empty:
+                    recognized.append((list(box), value.strip(), None))
+        if recognized:
+            return dedupe_regions(recognized), "ocr"
     return ocr_regions(page, pix), "ocr"
 
 
@@ -125,7 +185,30 @@ def ocr_regions(page, pix):
             str(text).strip(),
             float(confidence),
         ))
-    return items
+    return dedupe_regions(items)
+
+
+def dedupe_regions(items):
+    """Remove overlapping OCR boxes produced repeatedly by page OCR."""
+    kept = []
+    for item in sorted(
+        items,
+        key=lambda value: (value[0][2] - value[0][0]) * (value[0][3] - value[0][1]),
+        reverse=True,
+    ):
+        left, top, right, bottom = item[0]
+        area = max(1.0, (right - left) * (bottom - top))
+        duplicate = False
+        for previous in kept:
+            pleft, ptop, pright, pbottom = previous[0]
+            overlap_width = max(0.0, min(right, pright) - max(left, pleft))
+            overlap_height = max(0.0, min(bottom, pbottom) - max(top, ptop))
+            if overlap_width * overlap_height / area >= 0.60:
+                duplicate = True
+                break
+        if not duplicate:
+            kept.append(item)
+    return sorted(kept, key=lambda value: (value[0][1], value[0][0]))
 
 
 @lru_cache(maxsize=1)
@@ -133,8 +216,14 @@ def get_paddle_ocr():
     from inspect import signature
     from paddleocr import PaddleOCR
 
+    # PaddleOCR's Hindi model also recognizes Latin/English glyphs.  Keep
+    # `hi` as the default for mixed Hindi-English newspapers; OCR_LANGS is a
+    # compatibility setting used by older deployments (eng+hin -> hi).
+    configured = os.getenv("PADDLEOCR_LANG", "").strip().lower()
+    if not configured:
+        configured = "hi" if "hin" in os.getenv("OCR_LANGS", "eng+hin").lower() else "en"
     options = {
-        "lang": os.getenv("PADDLEOCR_LANG", "hi"),
+        "lang": configured,
         "use_doc_orientation_classify": False,
         "use_doc_unwarping": False,
         "use_textline_orientation": False,
@@ -465,17 +554,12 @@ def analyze_page(c, paper, pg):
             schema_version="1",
             raw=raw,
         )
-        if not findings:
-            for b in batch or [None]:
-                add(
-                    c,
-                    reviews,
-                    org_id=pg["org_id"],
-                    entity_type="block" if b else "page",
+        classified = {index for finding in findings for index in finding.blocks}
+        for index, b in enumerate(batch or [None]):
+            if index not in classified:
+                add(c, reviews, org_id=pg["org_id"], entity_type="block" if b else "page",
                     entity_id=b["id"] if b else pg["id"],
-                    reason="Classification required" if b else "No readable text",
-                    status="needs_review",
-                )
+                    reason="Classification required" if b else "No readable text", status="needs_review")
         for f in findings:
             save_finding(c, paper, pg, [batch[n] for n in f.blocks], f, run)
     change(c, pages, pg["id"], status="completed")

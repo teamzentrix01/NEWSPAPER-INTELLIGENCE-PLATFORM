@@ -1,13 +1,15 @@
 from io import BytesIO
 from collections import defaultdict
 from openpyxl import Workbook
-from openpyxl.styles import Font, Alignment
+from openpyxl.styles import Font, Alignment, PatternFill, Border, Side
 from openpyxl.utils import get_column_letter
+from PIL import Image, ImageStat
 import os
 from .db import (
     ads,
     aliases,
     articles,
+    assets,
     blocks,
     companies,
     contacts,
@@ -21,6 +23,31 @@ from .db import (
     rows,
 )
 from . import storage
+
+
+PT_TO_CM = 0.0352777778
+
+
+def cm(value):
+    return round(float(value or 0) * PT_TO_CM, 1)
+
+
+def ad_color(c, crop_id):
+    if not crop_id:
+        return "Unknown"
+    try:
+        image = Image.open(BytesIO(storage.read(one(c, assets, assets.c.id == crop_id)))).convert("RGB")
+        image.thumbnail((160, 160))
+        hsv = image.convert("HSV")
+        saturation = ImageStat.Stat(hsv).mean[1]
+        colorful = sum(1 for pixel in hsv.getdata() if pixel[1] > 55) / max(1, image.width * image.height)
+        return "Color" if saturation > 30 and colorful > 0.08 else "Black and White"
+    except (OSError, KeyError, TypeError):
+        return "Unknown"
+
+
+def label(value):
+    return (str(value).replace("_", " ").strip().title() if value else "")
 
 
 def workbook(c, export):
@@ -58,7 +85,7 @@ def workbook(c, export):
     important = sheet("Important News", "Article ID|Headline|Score|Reason|Page|Source")
     adverts = sheet(
         "Advertisement Details",
-        "Ad ID|Headline|Company|Type|Date|Page|Position|Width|Height|Area|Unit|Page %|Contacts (extracted)|Full text|Confidence|Crop|Source",
+        "Sr. No.|Publication|Edition|Issue Date|Page|Ad Size (W x H / Sq. cm)|Ad Height (cm)|Ad Width (cm)|Area (sq. cm)|Client Name|Color|Primary Ad Category|Sub Ad Category|Notice / Ad Type|Actual Ad Size|Contacts|Ad Text|Confidence|Source Page|Crop",
     )
     directory = sheet(
         "Company Directory",
@@ -150,32 +177,42 @@ def workbook(c, export):
                         important,
                         [a["id"], a["headline"], a["score"], a["reason"], pg["number"], source],
                     )
-            for a in adv:
+            for serial, a in enumerate(adv, 1):
                 selected.add(a["id"])
                 ct = rows(c, contacts, contacts.c.ad_id == a["id"])
                 cttext = ", ".join(v["value"] for v in ct)
                 if a["company_id"]:
                     counted[a["company_id"]].append(cttext)
+                width_cm = cm(a["width"])
+                height_cm = cm(a["height"])
+                area_cm = round(width_cm * height_cm, 1)
+                size = f"{width_cm:g} x {height_cm:g} / {area_cm:g} sq. cm"
+                company = one(c, companies, companies.c.id == a["company_id"]) if a["company_id"] else None
+                primary = label(company["industry"] if company else a["ad_type"]) or "Unclassified"
+                subcategory = label(a["product"] or a["offer"] or a["section"])
                 append(
                     adverts,
                     [
-                        a["id"],
-                        a["headline"],
-                        a["advertiser"],
-                        a["ad_type"],
+                        serial,
+                        p["name"],
+                        p["edition"],
                         day,
                         pg["number"],
-                        a["placement"],
-                        a["width"],
-                        a["height"],
-                        a["area"],
-                        a["unit"],
-                        a["page_share"],
+                        size,
+                        height_cm,
+                        width_cm,
+                        area_cm,
+                        a["advertiser"] or (company["name"] if company else "Unidentified"),
+                        ad_color(c, a["crop_id"]),
+                        primary,
+                        subcategory,
+                        label(a["ad_type"]),
+                        f"{width_cm:g} x {height_cm:g}",
                         cttext,
                         a["text"],
                         a["confidence"],
-                        base + "/api/assets/" + a["crop_id"],
                         source,
+                        base + "/api/assets/" + a["crop_id"] if a["crop_id"] else "",
                     ],
                 )
                 append(
@@ -223,6 +260,58 @@ def workbook(c, export):
         for cell in ws[1]:
             cell.font = Font(bold=True, color="165D67")
             ws.column_dimensions[get_column_letter(cell.column)].width = max(16, len(cell.value) + 3)
+        ws.sheet_view.showGridLines = False
+
+    # Advertisement Details is the primary deliverable. Format it as a
+    # readable register with a dark header, wrapped fields, filters, and a
+    # highlighted actual-size column.
+    ws = adverts
+    navy = "17365D"
+    yellow = "FFF200"
+    light = "F3F6FA"
+    thin = Side(style="thin", color="D9E2F3")
+    ws.freeze_panes = "A2"
+    ws.sheet_view.showGridLines = False
+    ws.row_dimensions[1].height = 32
+    widths = {
+        "A": 9, "B": 22, "C": 16, "D": 14, "E": 8, "F": 26, "G": 14,
+        "H": 14, "I": 15, "J": 30, "K": 16, "L": 22, "M": 24, "N": 20,
+        "O": 17, "P": 26, "Q": 48, "R": 12, "S": 22, "T": 22,
+    }
+    for column, width in widths.items():
+        ws.column_dimensions[column].width = width
+    for cell in ws[1]:
+        cell.fill = PatternFill("solid", fgColor=navy)
+        cell.font = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        cell.border = Border(bottom=Side(style="medium", color="FFFFFF"))
+    for row in ws.iter_rows(min_row=2):
+        ws.row_dimensions[row[0].row].height = 34
+        for cell in row:
+            cell.font = Font(name="Calibri", size=10, color="1F2937")
+            cell.alignment = Alignment(vertical="center", wrap_text=True)
+            cell.border = Border(bottom=thin)
+            if cell.row % 2 == 0:
+                cell.fill = PatternFill("solid", fgColor=light)
+        for index in (1, 4, 5, 7, 8, 9, 18):
+            row[index - 1].alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        row[14].fill = PatternFill("solid", fgColor=yellow)
+        row[14].font = Font(name="Calibri", size=10, bold=True, color="000000")
+        row[6].number_format = "0.0"
+        row[7].number_format = "0.0"
+        row[8].number_format = "0.0"
+        row[17].number_format = "0%"
+    ws.auto_filter.ref = ws.dimensions
+    ws.freeze_panes = "A2"
+    ws.page_setup.orientation = "landscape"
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.print_title_rows = "1:1"
+    ws.page_margins.left = 0.25
+    ws.page_margins.right = 0.25
+    ws.page_margins.top = 0.35
+    ws.page_margins.bottom = 0.35
     out = BytesIO()
     wb.save(out)
     return storage.put(

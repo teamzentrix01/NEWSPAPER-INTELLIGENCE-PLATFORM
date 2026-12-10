@@ -422,16 +422,50 @@ def get_pages(pid: UUID, u=Depends(auth)):
         return sorted(rows(c, pages, pages.c.paper_id == str(pid)), key=lambda p: p["number"])
 
 
+@app.post("/api/newspapers/{pid}/reprocess", status_code=202)
+def reprocess_newspaper(pid: UUID, background_tasks: BackgroundTasks = None, u=Depends(edit)):
+    with engine.begin() as c:
+        paper = scoped(c, papers, pid, u["org_id"])
+        result = ingest.reprocess(c, paper, u["user_id"])
+    if background_tasks:
+        from .worker import process
+
+        background_tasks.add_task(process, result["job_id"])
+    return result
+
+
 @app.get("/api/pages/{pid}/blocks")
 def get_blocks(pid: UUID, u=Depends(auth)):
     with engine.connect() as c:
         pg = scoped(c, pages, pid, u["org_id"])
+        page_ads = c.execute(
+            select(ads, evidence.c.block_id, companies.c.industry.label("industry"))
+            .join(evidence, evidence.c.entity_id == ads.c.id)
+            .outerjoin(companies, companies.c.id == ads.c.company_id)
+            .where(ads.c.page_id == str(pid), ads.c.org_id == u["org_id"])
+            .distinct()
+        ).mappings().all()
+        page_articles = c.execute(
+            select(articles, evidence.c.block_id)
+            .join(evidence, evidence.c.entity_id == articles.c.id)
+            .where(articles.c.page_id == str(pid), articles.c.org_id == u["org_id"])
+            .distinct()
+        ).mappings().all()
+        from .report import ad_color
+
+        advertisements = [dict(row, color=ad_color(c, row["crop_id"])) for row in page_ads]
         return {
             "coordinate_system": "displayed page, top-left origin, PDF points",
             "page": pg,
+            "review_tasks": rows(
+                c, reviews, reviews.c.org_id == u["org_id"], reviews.c.entity_type == "block",
+                reviews.c.entity_id.in_(select(blocks.c.id).where(blocks.c.page_id == str(pid))),
+            ),
             "blocks": sorted(
                 rows(c, blocks, blocks.c.page_id == str(pid)), key=lambda b: b["reading_order"]
             ),
+            "advertisements": advertisements,
+            "articles": [dict(row) for row in page_articles],
         }
 
 
@@ -776,8 +810,15 @@ def signed(key, u):
 @app.get("/api/assets/{aid}")
 def asset(aid: UUID, u=Depends(auth)):
     with engine.connect() as c:
-        scoped(c, assets, aid, u["org_id"])
-        return signed(str(aid), u)
+        record = scoped(c, assets, aid, u["org_id"])
+        # Browsers cannot attach the frontend's bearer token to an <img>
+        # request. Stream scoped assets directly so page renders and crops
+        # work with the HttpOnly session cookie as well.
+        return Response(
+            storage.read(record),
+            media_type=record["mime"],
+            headers={"Cache-Control": "private, no-store"},
+        )
 
 
 @app.get("/api/reports/{eid}/download")

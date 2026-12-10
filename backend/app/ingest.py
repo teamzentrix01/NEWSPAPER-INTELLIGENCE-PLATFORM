@@ -7,7 +7,7 @@ import ssl
 from urllib.parse import urlsplit
 from urllib.robotparser import RobotFileParser
 from sqlalchemy import select
-from .db import add, audit, jobs, one, org, papers
+from .db import add, audit, assets, change, jobs, one, org, papers
 from . import storage
 
 MAX_BYTES = int(os.getenv("MAX_PDF_MB", "50")) * 1024**2
@@ -71,6 +71,15 @@ def intake(c, oid, name, edition, date, data=None, source=None, user_id=None):
         validate(data)
         digest = hashlib.sha256(data).hexdigest()
         prior = one(c, papers, papers.c.org_id == oid, papers.c.file_hash == digest)
+        if prior and prior["status"] == "completed":
+            original = one(c, assets, assets.c.id == prior["asset_id"])
+            try:
+                storage.read(original)
+            except FileNotFoundError:
+                # Preserve the previous edition and its reviews. The new
+                # extraction becomes the canonical result for these bytes.
+                change(c, papers, prior["id"], file_hash=None)
+                prior = None
         if prior:
             if user_id:
                 add(c, audit, org_id=oid, user_id=user_id, action="paper.reupload",
@@ -95,3 +104,26 @@ def intake(c, oid, name, edition, date, data=None, source=None, user_id=None):
     )
     jid = add(c, jobs, org_id=oid, paper_id=pid, kind="process", status="queued", stage="ingest")
     return dict(newspaper_id=pid, job_id=jid)
+
+
+def reprocess(c, paper, user_id):
+    """Create a fresh derived edition from the existing stored PDF."""
+    if not paper["asset_id"]:
+        raise ValueError("This newspaper has no stored PDF")
+    pid = add(
+        c,
+        papers,
+        org_id=paper["org_id"],
+        name=paper["name"] + " (reprocessed)",
+        edition=paper["edition"],
+        publication_date=paper["publication_date"],
+        status="queued",
+        asset_id=paper["asset_id"],
+        uploaded_by=user_id,
+        source_type=paper["source_type"],
+        file_hash=None,
+        source_id=paper["source_id"],
+        source_url=paper["source_url"],
+    )
+    jid = add(c, jobs, org_id=paper["org_id"], paper_id=pid, kind="process", status="queued", stage="ingest")
+    return {"newspaper_id": pid, "job_id": jid}
