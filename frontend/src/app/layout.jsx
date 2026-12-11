@@ -3,7 +3,7 @@ import Shell from "../components/Shell";
 export const metadata = { title: "Newspaper Intelligence Platform" };
 export default function Layout({ children }) {
   return (
-    <html lang="en">
+    <html lang="hi">
       <body>
         <Shell>{children}</Shell>
       </body>

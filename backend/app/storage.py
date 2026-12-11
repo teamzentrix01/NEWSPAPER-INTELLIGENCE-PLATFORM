@@ -16,12 +16,12 @@ def put(c, org, data, mime):
     digest = hashlib.sha256(data).hexdigest()
     key = f"{org}/{digest[:2]}/{digest}"
     prior = one(c, assets, assets.c.object_key == key)
-    if prior:
-        return prior["id"]
     local_mode = os.getenv("STORAGE_BACKEND", "local") != "s3"
     root = Path(os.getenv("LOCAL_ASSET_ROOT", Path(__file__).resolve().parents[1] / "data" / "assets")) if local_mode else None
     if root:
         path = root / key
+        if prior and path.is_file():
+            return prior["id"]
         path.parent.mkdir(parents=True, exist_ok=True)
         from tempfile import NamedTemporaryFile
 
@@ -30,8 +30,11 @@ def put(c, org, data, mime):
                 tmp.write(data)
             os.replace(tmp.name, path)
     else:
-        with measure("image_file_write_seconds"):
-            s3().put_object(Bucket=os.environ["S3_BUCKET"], Key=key, Body=data, ContentType=mime)
+        if prior:
+            return prior["id"]
+        s3().put_object(Bucket=os.environ["S3_BUCKET"], Key=key, Body=data, ContentType=mime)
+    if prior:
+        return prior["id"]
     # Concurrent jobs can generate identical crops or renders.
     from sqlalchemy.exc import IntegrityError
 

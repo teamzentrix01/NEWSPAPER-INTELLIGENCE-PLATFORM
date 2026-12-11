@@ -16,6 +16,8 @@ const type = (k) =>
       : ["editorial", "sponsored"].includes(k)
         ? "Editorial"
         : "Other";
+const ptToCm = (value) => Math.round((Number(value || 0) * 0.0352777778) * 10) / 10;
+const display = (value) => value || "-";
 export default function Viewer({ initialPaper, initialPage }) {
   const { user } = useSession(),
     [chosen, pick] = useState(initialPaper),
@@ -25,6 +27,7 @@ export default function Viewer({ initialPaper, initialPage }) {
     [version, refresh] = useState(0),
     [cat, setCat] = useState("regular_news"),
     [note, setNote] = useState(""),
+    [reprocessing, setReprocessing] = useState(false),
     [busy, wait] = useState(false);
   const [papers, e1] = useRead(() => all("newspapers"), []),
     pid = chosen || papers?.[0]?.id;
@@ -40,16 +43,19 @@ export default function Viewer({ initialPaper, initialPage }) {
     [pg?.id, version],
     !!pg,
   );
-  const [tasks, e4] = useRead(() => all("review-tasks"), [version]);
-  // useRead clears asynchronously in its effect, so ignore the previous page's
-  // response during the render before that effect runs.
+  // Ignore a previous page's response until useRead clears it.
   const pageSheet = sheet?.page?.id === pg?.id ? sheet : null;
   const pageMeta = pageSheet?.page || pg;
   const pageWidth = Number(pageMeta?.width);
   const pageHeight = Number(pageMeta?.height);
   const hasPageSize =
-    Number.isFinite(pageWidth) && pageWidth > 0 &&
-    Number.isFinite(pageHeight) && pageHeight > 0;
+    Number.isFinite(pageWidth) &&
+    pageWidth > 0 &&
+    Number.isFinite(pageHeight) &&
+    pageHeight > 0;
+  const tasks = pageSheet?.review_tasks;
+  const advertisements = pageSheet?.advertisements || [];
+  const articles = pageSheet?.articles || [];
   const shown = (pageSheet?.blocks || []).filter(
     (b) => filter === "All" || type(b.kind) === filter,
   );
@@ -99,6 +105,22 @@ export default function Viewer({ initialPaper, initialPage }) {
       wait(false);
     }
   }
+  async function reprocessPaper() {
+    if (!pid || reprocessing) return;
+    setReprocessing(true);
+    setNote("Starting fresh extraction with the updated classifier...");
+    try {
+      const result = await api("newspapers/" + pid + "/reprocess", { method: "POST" });
+      pick(result.newspaper_id);
+      num("");
+      sel("");
+      setNote("Fresh extraction started. The new edition is selected automatically.");
+    } catch (e) {
+      setNote(e.message);
+    } finally {
+      setReprocessing(false);
+    }
+  }
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -113,6 +135,11 @@ export default function Viewer({ initialPaper, initialPage }) {
           </p>
         </div>
         <div className="flex flex-wrap gap-1">
+          {user?.role !== "viewer" && (
+            <button className="btn sec" disabled={reprocessing} onClick={reprocessPaper}>
+              {reprocessing ? "Starting..." : "Reprocess PDF"}
+            </button>
+          )}
           {["All", "Article", "Ad", "Editorial"].map((f) => (
             <button
               className={"btn " + (filter === f ? "pri" : "sec")}
@@ -137,13 +164,14 @@ export default function Viewer({ initialPaper, initialPage }) {
         >
           {papers.map((p) => (
             <option key={p.id} value={p.id}>
-              {p.name} · {p.publication_date || p.created_at?.slice(0, 10) || "Undated"}
+              {p.name} ·{" "}
+              {p.publication_date || p.created_at?.slice(0, 10) || "Undated"}
             </option>
           ))}
         </select>
       )}
-      {(e1 || e2 || e3 || e4) && <p role="alert">{e1 || e2 || e3 || e4}</p>}
-      <div className="grid lg:grid-cols-[110px_1fr_320px] gap-4">
+      {(e1 || e2 || e3) && <p role="alert">{e1 || e2 || e3}</p>}
+      <div className="grid min-w-0 lg:grid-cols-[110px_minmax(0,1fr)_320px] gap-4">
         <div className="flex lg:flex-col gap-2 overflow-auto">
           {pages?.map((p, i) => (
             <button
@@ -159,6 +187,7 @@ export default function Viewer({ initialPaper, initialPage }) {
             >
               {p.image_id && (
                 <img
+                  key={p.image_id}
                   loading="lazy"
                   alt=""
                   className="h-14 mx-auto"
@@ -169,17 +198,20 @@ export default function Viewer({ initialPaper, initialPage }) {
             </button>
           ))}
         </div>
-        <section className="card p-3">
+        <section className="card p-3 min-w-0 overflow-hidden">
           <div
             className="relative soft mx-auto rounded overflow-hidden"
             style={{
               aspectRatio:
                 hasPageSize ? pageWidth + "/" + pageHeight : "3/4",
               maxWidth: 520,
+              width: "100%",
+              marginInline: "auto",
             }}
           >
             {pg?.image_id ? (
               <img
+                key={pg.image_id + ":" + filter}
                 alt={"Source page " + pg.number}
                 className="w-full h-full"
                 src={"/api/assets/" + pg.image_id}
@@ -191,34 +223,36 @@ export default function Viewer({ initialPaper, initialPage }) {
                   : "Log in to view source pages."}
               </p>
             )}
-            {hasPageSize && shown.map((x) => {
-              if (
-                !Array.isArray(x.bbox) ||
-                x.bbox.length !== 4 ||
-                !x.bbox.every((value) => Number.isFinite(Number(value)))
-              ) return null;
-              const [l, t, r, bt] = x.bbox.map(Number);
-              const c = colors[type(x.kind)];
-              return (
-                <button
-                  key={x.id}
-                  aria-label={
-                    "Select " + type(x.kind) + " block " + (x.reading_order + 1)
-                  }
-                  title={x.text?.slice(0, 100) || x.kind}
-                  className="absolute rounded"
-                  onClick={() => sel(x.id)}
-                  style={{
-                    left: (100 * l) / pageWidth + "%",
-                    top: (100 * t) / pageHeight + "%",
-                    width: (100 * (r - l)) / pageWidth + "%",
-                    height: (100 * (bt - t)) / pageHeight + "%",
-                    border: "2px solid " + c,
-                    background: c + (b?.id === x.id ? "40" : "14"),
-                  }}
-                />
-              );
-            })}
+            {hasPageSize &&
+              shown.map((x) => {
+                if (!Array.isArray(x.bbox) || x.bbox.length !== 4) return null;
+                const [l, t, r, bt] = x.bbox;
+                const c = colors[type(x.kind)];
+                return (
+                  <button
+                    key={x.id}
+                    aria-label={
+                      "Select " +
+                      type(x.kind) +
+                      " block " +
+                      (x.reading_order + 1)
+                    }
+                    title={x.text?.slice(0, 100) || x.kind}
+                    className="absolute rounded"
+                    onClick={() => sel(x.id)}
+                    style={{
+                      left: (100 * l) / pageWidth + "%",
+                      top: (100 * t) / pageHeight + "%",
+                      width: (100 * (r - l)) / pageWidth + "%",
+                      height: (100 * (bt - t)) / pageHeight + "%",
+                      border: "2px solid " + c,
+                      background: c + (b?.id === x.id ? "40" : "14"),
+                      zIndex: b?.id === x.id ? 3 : 1,
+                      pointerEvents: b?.id === x.id ? "auto" : "none",
+                    }}
+                  />
+                );
+              })}
           </div>
           <div className="flex justify-center gap-3 mt-3 text-xs mu">
             {Object.entries(colors)
@@ -232,6 +266,33 @@ export default function Viewer({ initialPaper, initialPage }) {
                   {k}
                 </span>
               ))}
+          </div>
+          <div className="mt-4 border-t bd pt-3">
+            <div className="text-xs font-semibold mb-2">Blocks on this page</div>
+            <div className="max-h-44 overflow-auto space-y-1">
+              {!shown.length && (
+                <p className="mu text-xs">
+                  No {filter === "All" ? "extracted" : filter.toLowerCase()} blocks on this page.
+                </p>
+              )}
+              {shown.map((x) => (
+                <button
+                  key={x.id}
+                  className={
+                    "w-full min-w-0 text-left rounded px-2 py-1 text-xs " +
+                    (b?.id === x.id ? "bg-indigo-100 text-indigo-900" : "soft")
+                  }
+                  onClick={() => sel(x.id)}
+                >
+                  <span className="font-medium">
+                    {type(x.kind)} · Block {x.reading_order + 1}
+                  </span>
+                  <span className="block truncate mu">
+                    {x.text || "Image region"}
+                  </span>
+                </button>
+              ))}
+            </div>
           </div>
         </section>
         <section className="card p-4 space-y-3 h-fit">
@@ -316,7 +377,87 @@ export default function Viewer({ initialPaper, initialPage }) {
           {note && <p role="status">{note}</p>}
         </section>
       </div>
+      {(advertisements.length > 0 || articles.length > 0) && (
+        <section className="card p-4 overflow-hidden">
+          {advertisements.length > 0 && (
+            <>
+              <h2 className="font-semibold mb-3">Advertisement results</h2>
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[1100px] text-xs border-collapse">
+                  <thead>
+                    <tr className="bg-slate-800 text-white text-left">
+                      <th className="p-2">Sr. No.</th>
+                      <th className="p-2">Client Name</th>
+                      <th className="p-2">Ad Size (W x H / Sq. cm)</th>
+                      <th className="p-2">Height</th>
+                      <th className="p-2">Width</th>
+                      <th className="p-2">Area</th>
+                      <th className="p-2">Color</th>
+                      <th className="p-2">Primary Category</th>
+                      <th className="p-2">Sub Category</th>
+                      <th className="p-2">Notice / Ad Type</th>
+                      <th className="p-2 bg-yellow-300 text-slate-900">Actual Ad Size</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {advertisements.map((ad, index) => {
+                      const width = ptToCm(ad.width);
+                      const height = ptToCm(ad.height);
+                      const area = Math.round(width * height * 10) / 10;
+                      return (
+                        <tr key={ad.id} className="border-b bd align-top">
+                          <td className="p-2">{index + 1}</td>
+                          <td className="p-2 font-medium">{display(ad.advertiser)}</td>
+                          <td className="p-2">{width} x {height} / {area} sq. cm</td>
+                          <td className="p-2">{height}</td>
+                          <td className="p-2">{width}</td>
+                          <td className="p-2">{area}</td>
+                          <td className="p-2">{display(ad.color)}</td>
+                          <td className="p-2">{display(ad.industry || ad.ad_type)}</td>
+                          <td className="p-2">{display(ad.product || ad.offer || ad.section)}</td>
+                          <td className="p-2">{display(ad.ad_type)}</td>
+                          <td className="p-2 bg-yellow-100 font-semibold">{width} x {height}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+          {articles.length > 0 && (
+            <>
+              <h2 className="font-semibold mt-5 mb-3">Article results</h2>
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[900px] text-xs border-collapse">
+                  <thead>
+                    <tr className="bg-slate-800 text-white text-left">
+                      <th className="p-2">Sr. No.</th>
+                      <th className="p-2">Headline</th>
+                      <th className="p-2">Category</th>
+                      <th className="p-2">Summary</th>
+                      <th className="p-2">Language</th>
+                      <th className="p-2">Confidence</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {articles.map((article, index) => (
+                      <tr key={article.id} className="border-b bd align-top">
+                        <td className="p-2">{index + 1}</td>
+                        <td className="p-2 font-medium">{display(article.headline)}</td>
+                        <td className="p-2">{display(article.category)}</td>
+                        <td className="p-2 whitespace-pre-wrap">{display(article.summary)}</td>
+                        <td className="p-2">{display(article.language)}</td>
+                        <td className="p-2">{article.confidence == null ? "-" : Math.round(article.confidence * 100) + "%"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+        </section>
+      )}
     </div>
   );
 }
-

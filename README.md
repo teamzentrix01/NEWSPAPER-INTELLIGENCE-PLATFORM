@@ -1,5 +1,8 @@
 # Newspaper Intelligence Platform
 
+.\.venv\Scripts\Activate.ps1
+python run.py
+
 An admin platform for processing newspaper PDFs and organizing two kinds of intelligence: **advertisement details** (the primary focus) and **news details** (the secondary focus). It keeps every extracted item connected to its newspaper and page so an administrator can inspect the source and review uncertain results.
 
 ## Product focus
@@ -95,16 +98,16 @@ Admin uncertain extraction ko page viewer mein verify karta hai. Reports endpoin
 
 ## Main technical components
 
-| Component | Kaam |
-| --- | --- |
-| Next.js (`frontend/`) | Admin UI, login, PDF upload, source-page viewer aur API proxy |
-| FastAPI (`backend/app/api.py`) | Auth, uploads, listing/search, page assets, review aur report endpoints |
-| SQLAlchemy + Alembic | Organization-scoped relational records, jobs aur schema migrations |
-| PyMuPDF + pdfplumber | PDF page rendering, native text/geometry extraction aur fallback parsing |
-| PaddleOCR + PaddlePaddle | Text image/scanned pages ke liye OCR fallback |
+| Component                                  | Kaam                                                                            |
+| ------------------------------------------ | ------------------------------------------------------------------------------- |
+| Next.js (`frontend/`)                      | Admin UI, login, PDF upload, source-page viewer aur API proxy                   |
+| FastAPI (`backend/app/api.py`)             | Auth, uploads, listing/search, page assets, review aur report endpoints         |
+| SQLAlchemy + Alembic                       | Organization-scoped relational records, jobs aur schema migrations              |
+| PyMuPDF + pdfplumber                       | PDF page rendering, native text/geometry extraction aur fallback parsing        |
+| PaddleOCR + PaddlePaddle                   | Text image/scanned pages ke liye OCR fallback                                   |
 | Local job runner (`backend/app/worker.py`) | Queue polling, page processing, scheduled source checks aur workbook generation |
-| Local filesystem / optional S3 | Original PDFs, page renders, ad crops aur generated workbooks |
-| Optional AI provider | Structured news/ad classification; absent ho to offline rules aur manual review |
+| Local filesystem / optional S3             | Original PDFs, page renders, ad crops aur generated workbooks                   |
+| Optional AI provider                       | Structured news/ad classification; absent ho to offline rules aur manual review |
 
 Detailed configuration, endpoint flow, database relationships aur setup commands ke liye [backend/README.md](backend/README.md) dekhein.
 
@@ -118,15 +121,15 @@ Detailed configuration, endpoint flow, database relationships aur setup commands
 
 ### Suggested admin navigation
 
-| Area | Purpose | Key information |
-| --- | --- | --- |
-| Dashboard | Monitor processing and review workload | Newspapers processed, ads detected, companies, items needing review, recent uploads |
-| Upload & history | Add PDFs and reopen processed editions | Newspaper, edition, date, page count and processing status |
-| Advertisements | Main working area for the primary focus | Advertiser, type, placement, ad width/height/area, page share, page link, confidence |
-| News | Organize and verify the secondary focus | Scope (national/international), headline, description, page and source text |
-| Page viewer & review | Verify extracted items against the PDF | Page image, highlighted region, extracted text, confidence and review actions |
-| Companies | Resolve advertiser identity and view ad history | Company, industry, location, contacts and linked ads |
-| Reports | Export organized records | Selected newspapers and their page-linked news/ad data |
+| Area                 | Purpose                                         | Key information                                                                      |
+| -------------------- | ----------------------------------------------- | ------------------------------------------------------------------------------------ |
+| Dashboard            | Monitor processing and review workload          | Newspapers processed, ads detected, companies, items needing review, recent uploads  |
+| Upload & history     | Add PDFs and reopen processed editions          | Newspaper, edition, date, page count and processing status                           |
+| Advertisements       | Main working area for the primary focus         | Advertiser, type, placement, ad width/height/area, page share, page link, confidence |
+| News                 | Organize and verify the secondary focus         | Scope (national/international), headline, description, page and source text          |
+| Page viewer & review | Verify extracted items against the PDF          | Page image, highlighted region, extracted text, confidence and review actions        |
+| Companies            | Resolve advertiser identity and view ad history | Company, industry, location, contacts and linked ads                                 |
+| Reports              | Export organized records                        | Selected newspapers and their page-linked news/ad data                               |
 
 ## Measurement and classification notes
 
