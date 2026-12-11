@@ -158,10 +158,6 @@ export default function Shell({ children }) {
           ) : (
             <form onSubmit={login}>
               <label>
-                Organization ID
-                <input required name="organization_id" />
-              </label>
-              <label>
                 Email
                 <input
                   required

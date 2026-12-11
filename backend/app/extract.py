@@ -1,5 +1,6 @@
 import re
 from io import BytesIO
+from threading import Lock
 from PIL import Image
 import pymupdf as fitz
 from langdetect import detect, DetectorFactory, LangDetectException

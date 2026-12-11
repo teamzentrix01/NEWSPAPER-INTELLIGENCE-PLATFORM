@@ -94,7 +94,7 @@ class Input(BaseModel):
 class Login(Input):
     email: str
     password: str
-    organization_id: UUID
+    organization_id: UUID | None = None
 
 
 class UserIn(Input):
@@ -194,18 +194,22 @@ def health():
 def login(body: Login, response: Response):
     with engine.connect() as c:
         user = one(c, users, users.c.email == body.email.strip().casefold())
-        if (
-            not user
-            or not security.password_ok(body.password, user["password_hash"])
-            or not one(
+        if not user or not security.password_ok(body.password, user["password_hash"]):
+            raise HTTPException(401, "Invalid credentials")
+        if body.organization_id is not None:
+            membership = one(
                 c,
                 members,
                 members.c.user_id == user["id"],
                 members.c.org_id == str(body.organization_id),
             )
-        ):
+            oid = str(body.organization_id) if membership else None
+        else:
+            memberships = rows(c, members, members.c.user_id == user["id"])
+            oid = memberships[0]["org_id"] if len(memberships) == 1 else None
+        if not oid:
             raise HTTPException(401, "Invalid credentials")
-        val = security.token("session", 28800, uid=user["id"], oid=str(body.organization_id))
+        val = security.token("session", 28800, uid=user["id"], oid=oid)
         response.set_cookie(
             "session",
             val,
