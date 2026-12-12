@@ -7,15 +7,33 @@ from app import intelligence
 class ContractTest(unittest.TestCase):
     def test_offline_ad_evidence(self):
         regions = [
-            {"kind": "image", "text": ""},
-            {"kind": "text", "text": "The hospital and school held a public meeting."},
-            {"kind": "text", "text": "विशेष ऑफर — अभी खरीदें"},
-            {"kind": "text", "text": "Book now for a free trial"},
+            {"kind": "image", "text": "", "bbox": [0, 0, 40, 40]},
+            {
+                "kind": "text",
+                "text": "The hospital and school held a public meeting.",
+                "bbox": [0, 50, 200, 120],
+            },
+            {
+                "kind": "text",
+                "text": "विशेष ऑफर — अभी खरीदें",
+                "bbox": [0, 130, 180, 190],
+            },
+            {
+                "kind": "text",
+                "text": "Book now for a free trial",
+                "bbox": [0, 200, 180, 250],
+            },
         ]
         findings, *_ = intelligence.local_classify(regions)
-        self.assertEqual([(f.blocks, f.category) for f in findings], [
-            ([1], "regular_news"), ([2], "advertisement"), ([3], "advertisement"),
-        ])
+        self.assertEqual(
+            [(f.blocks, f.category) for f in findings],
+            [
+                ([0], "regular_news"),
+                ([1], "regular_news"),
+                ([2], "advertisement"),
+                ([3], "advertisement"),
+            ],
+        )
 
     def test_findings_are_split_per_source_block(self):
         regions = [
@@ -42,12 +60,17 @@ class ContractTest(unittest.TestCase):
         import json
 
         resp = Mock()
-        source = [{"text": "Acme Retail. Sale today.", "bbox": [1, 1, 10, 10]}]
+        source = [
+            {
+                "text": "Acme Retail. Special offer today. Buy now. Call 9876543210",
+                "bbox": [1, 1, 120, 80],
+            }
+        ]
         f = {
             "blocks": [0],
             "category": "advertisement",
             "advertiser": "Acme Retail",
-            "headline": "Sale today",
+            "headline": "Special offer today",
             "confidence": 0.95,
         }
 

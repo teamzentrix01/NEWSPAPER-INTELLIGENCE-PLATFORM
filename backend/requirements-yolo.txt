@@ -1,0 +1,5 @@
+# Optional extras for Institutional Newspapers YOLO ad detection.
+# Keep separate so default installs stay lightweight (PaddleOCR path only).
+ultralytics>=8.3.0,<9
+huggingface_hub>=0.23.0,<1
+# torch is installed as a dependency of ultralytics (CPU wheel from PyPI by default).

@@ -55,9 +55,52 @@ def fetch_url(url):
     return data
 
 
+_IMAGE_MAGIC = (
+    (b"\xff\xd8\xff", "jpeg"),
+    (b"\x89PNG\r\n\x1a\n", "png"),
+    (b"II*\x00", "tiff"),
+    (b"MM\x00*", "tiff"),
+)
+
+
+def _sniff_image(data):
+    for magic, kind in _IMAGE_MAGIC:
+        if data.startswith(magic):
+            return kind
+    return None
+
+
+def image_bytes_to_pdf(data):
+    """Wrap a single raster page as a one-page PDF for the existing pipeline."""
+    import pymupdf
+
+    kind = _sniff_image(data)
+    if not kind:
+        raise ValueError("Unsupported image type")
+    src = pymupdf.open(stream=data, filetype=kind)
+    try:
+        pdf_bytes = src.convert_to_pdf()
+    finally:
+        src.close()
+    return pdf_bytes
+
+
 def validate(data):
-    if not data.startswith(b"%PDF-") or len(data) > MAX_BYTES:
-        raise ValueError("Expected a PDF within the size limit")
+    if len(data) > MAX_BYTES:
+        raise ValueError("File exceeds size limit")
+    if data.startswith(b"%PDF-"):
+        return "application/pdf"
+    if _sniff_image(data):
+        return "image"
+    raise ValueError("Expected a PDF or image (JPG/PNG/TIFF) within the size limit")
+
+
+def normalize_upload(data):
+    """Return (pdf_bytes, mime) so worker/extract always see a PDF."""
+    kind = validate(data)
+    if kind == "application/pdf":
+        return data, "application/pdf"
+    return image_bytes_to_pdf(data), "application/pdf"
 
 
 def lock_org(c, oid):
@@ -68,7 +111,7 @@ def intake(c, oid, name, edition, date, data=None, source=None, user_id=None):
     lock_org(c, oid)
     digest = asset = None
     if data is not None:
-        validate(data)
+        data, mime = normalize_upload(data)
         digest = hashlib.sha256(data).hexdigest()
         prior = one(c, papers, papers.c.org_id == oid, papers.c.file_hash == digest)
         if prior and prior["status"] == "completed":
@@ -86,7 +129,7 @@ def intake(c, oid, name, edition, date, data=None, source=None, user_id=None):
                     entity_id=prior["id"], after={"name": name})
             job = one(c, jobs, jobs.c.paper_id == prior["id"])
             return dict(newspaper_id=prior["id"], job_id=job["id"])
-        asset = storage.put(c, oid, data, "application/pdf")
+        asset = storage.put(c, oid, data, mime)
     pid = add(
         c,
         papers,

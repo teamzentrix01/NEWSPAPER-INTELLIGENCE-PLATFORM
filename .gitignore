@@ -3,5 +3,6 @@ node_modules/
 .env.local
 .venv/
 backend/data/
+*.pt
 __pycache__/
 *.pyc

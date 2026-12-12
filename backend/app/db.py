@@ -91,6 +91,13 @@ def rows(c, t, *where):
     return [dict(x) for x in c.execute(select(t).where(*where)).mappings()]
 
 
+def rows_for_ids(c, t, column, ids, *extra):
+    values = [value for value in ids if value is not None]
+    if not values:
+        return []
+    return rows(c, t, column.in_(values), *extra)
+
+
 def one(c, t, *where):
     return c.execute(select(t).where(*where)).mappings().first()
 

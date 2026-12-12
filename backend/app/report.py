@@ -3,7 +3,7 @@ from collections import defaultdict
 from openpyxl import Workbook
 from openpyxl.styles import Font, Alignment, PatternFill, Border, Side
 from openpyxl.utils import get_column_letter
-from PIL import Image, ImageStat
+from PIL import Image
 import os
 from .db import (
     ads,
@@ -15,38 +15,91 @@ from .db import (
     contacts,
     errors,
     jobs,
+    one,
     pages,
     papers,
     paragraphs,
     reviews,
     rows,
+    rows_for_ids,
 )
-from . import storage
-
-
-PT_TO_CM = 0.0352777778
+from . import ad_intelligence, storage
 
 
 def cm(value):
-    return round(float(value or 0) * PT_TO_CM, 1)
+    return round(float(value or 0) * ad_intelligence.PT_TO_CM, 1)
 
 
-def ad_color(c, crop_id):
+def ad_color(c, crop_id, stored=None):
+    if stored in ("Color", "Black and White"):
+        return stored
     if not crop_id:
-        return "Unknown"
+        return ""
     try:
         image = Image.open(BytesIO(storage.read(one(c, assets, assets.c.id == crop_id)))).convert("RGB")
-        image.thumbnail((160, 160))
-        hsv = image.convert("HSV")
-        saturation = ImageStat.Stat(hsv).mean[1]
-        colorful = sum(1 for pixel in hsv.getdata() if pixel[1] > 55) / max(1, image.width * image.height)
-        return "Color" if saturation > 30 and colorful > 0.08 else "Black and White"
+        mode, _ = ad_intelligence.classify_color(image)
+        return mode or ""
     except (OSError, KeyError, TypeError):
-        return "Unknown"
+        return ""
 
 
 def label(value):
     return (str(value).replace("_", " ").strip().title() if value else "")
+
+
+AD_HEADERS = (
+    "Sr. No.|Publication|Edition|Issue Date|Page|"
+    "Ad Size (W x H / Sq. cm)|Ad Height|Ad Width|Area (sq. cm)|"
+    "Client Name|Color or Black and White|Primary Ad Category|"
+    "Sub Ad Category|Notice / Ad Type|Actual Ad Size"
+)
+
+
+def ad_row(serial, paper, page, ad, company=None, color=""):
+    width_cm = ad.get("width_cm")
+    height_cm = ad.get("height_cm")
+    area_cm = ad.get("area_sq_cm")
+    if width_cm is None or height_cm is None:
+        width_cm = cm(ad.get("width"))
+        height_cm = cm(ad.get("height"))
+        area_cm = round(width_cm * height_cm, 1)
+    size = ad.get("ad_size_display") or (
+        f"{width_cm:g} × {height_cm:g} / {area_cm:g} sq. cm" if width_cm or height_cm else ""
+    )
+    client = (
+        ad.get("advertiser")
+        or (company["name"] if company else None)
+        or ad.get("advertiser_raw")
+        or ""
+    )
+    primary = ad.get("primary_category") or (
+        company["industry"] if company and company.get("industry") else ""
+    ) or label(ad.get("ad_type"))
+    subcategory = ad.get("sub_category") or label(
+        ad.get("product") or ad.get("offer") or ad.get("section")
+    )
+    notice = ad_intelligence.notice_label(ad.get("ad_type"))
+    actual = ad.get("actual_ad_size") or (
+        f"{width_cm:g} × {height_cm:g}" if width_cm or height_cm else ""
+    )
+    day = paper.get("publication_date")
+    return [
+        serial,
+        paper.get("name") or "",
+        paper.get("edition") or "",
+        day.strftime("%d-%b-%Y") if hasattr(day, "strftime") else (day or ""),
+        page.get("number") if page else "",
+        size,
+        height_cm if height_cm is not None else "",
+        width_cm if width_cm is not None else "",
+        area_cm if area_cm is not None else "",
+        client,
+        color,
+        primary,
+        subcategory,
+        notice,
+        actual,
+    ]
 
 
 def workbook(c, export):
@@ -82,10 +135,7 @@ def workbook(c, export):
         "Article ID|Headline|Category|Subcategory|Section|AI summary|Language|Page|Original text|Importance|Confidence|Source",
     )
     important = sheet("Important News", "Article ID|Headline|Score|Reason|Page|Source")
-    adverts = sheet(
-        "Advertisement Details",
-        "Sr. No.|Publication|Edition|Issue Date|Page|Ad Size (W x H / Sq. cm)|Ad Height (cm)|Ad Width (cm)|Area (sq. cm)|Client Name|Color|Primary Ad Category|Sub Ad Category|Notice / Ad Type|Actual Ad Size|Contacts|Ad Text|Confidence|Source Page|Crop",
-    )
+    adverts = sheet("Advertisement Details", AD_HEADERS)
     directory = sheet(
         "Company Directory",
         "Company ID|Name|Aliases|Industry|City|State|Website|Contacts|Verification|Ad count",
@@ -101,12 +151,9 @@ def workbook(c, export):
     review = sheet("Extraction Review", "Record ID|Type|Reason|Status")
     counted = defaultdict(list)
     selected = set(ids)
-    from datetime import date
 
     selected_papers = rows(c, papers, papers.c.org_id == oid, papers.c.id.in_(ids))
     paper_ids = [p["id"] for p in selected_papers]
-    # Load report inputs in bounded queries. The old nested loops queried blocks,
-    # paragraphs, contacts, jobs and errors once per page/record (N+1).
     pgs_all = rows_for_ids(c, pages, pages.c.paper_id, paper_ids)
     articles_all = rows_for_ids(c, articles, articles.c.paper_id, paper_ids)
     ads_all = rows_for_ids(c, ads, ads.c.paper_id, paper_ids)
@@ -119,6 +166,10 @@ def workbook(c, export):
     job_rows = rows_for_ids(c, jobs, jobs.c.paper_id, paper_ids)
     job_ids = [j["id"] for j in job_rows]
     errors_all = rows_for_ids(c, errors, errors.c.job_id, job_ids)
+    company_ids = sorted({a["company_id"] for a in ads_all if a.get("company_id")})
+    company_rows = rows_for_ids(c, companies, companies.c.id, company_ids, companies.c.org_id == oid)
+    company_by_id = {co["id"]: co for co in company_rows}
+
     pages_by_paper = defaultdict(list)
     articles_by_paper = defaultdict(list)
     ads_by_paper = defaultdict(list)
@@ -127,15 +178,24 @@ def workbook(c, export):
     contacts_by_ad = defaultdict(list)
     jobs_by_paper = defaultdict(list)
     errors_by_job = defaultdict(list)
-    for pg in pgs_all: pages_by_paper[pg["paper_id"]].append(pg)
-    for a in articles_all: articles_by_paper[a["paper_id"]].append(a)
-    for a in ads_all: ads_by_paper[a["paper_id"]].append(a)
-    for b in blocks_all: blocks_by_page[b["page_id"]].append(b)
-    for p in paragraphs_all: paragraphs_by_article[p["article_id"]].append(p)
-    for ct in contacts_all: contacts_by_ad[ct["ad_id"]].append(ct)
-    for j in job_rows: jobs_by_paper[j["paper_id"]].append(j)
-    for err in errors_all: errors_by_job[err["job_id"]].append(err)
+    for pg in pgs_all:
+        pages_by_paper[pg["paper_id"]].append(pg)
+    for a in articles_all:
+        articles_by_paper[a["paper_id"]].append(a)
+    for a in ads_all:
+        ads_by_paper[a["paper_id"]].append(a)
+    for b in blocks_all:
+        blocks_by_page[b["page_id"]].append(b)
+    for p in paragraphs_all:
+        paragraphs_by_article[p["article_id"]].append(p)
+    for ct in contacts_all:
+        contacts_by_ad[ct["ad_id"]].append(ct)
+    for j in job_rows:
+        jobs_by_paper[j["paper_id"]].append(j)
+    for err in errors_all:
+        errors_by_job[err["job_id"]].append(err)
 
+    ad_serial = 0
     for p in selected_papers:
         day = p["publication_date"]
         pgs = sorted(pages_by_paper[p["id"]], key=lambda pg: pg["number"])
@@ -161,7 +221,14 @@ def workbook(c, export):
             selected.update(b["id"] for b in bs)
             source = base + "/api/assets/" + pg["image_id"] if pg["image_id"] else ""
             art = [a for a in aa if a["page_id"] == pg["id"]]
-            adv = [a for a in ad if a["page_id"] == pg["id"]]
+            adv = sorted(
+                [a for a in ad if a["page_id"] == pg["id"]],
+                key=lambda row: (
+                    -(row.get("area") or 0),
+                    row.get("advertiser") or "",
+                    row["id"],
+                ),
+            )
             append(
                 analysis,
                 [
@@ -174,7 +241,7 @@ def workbook(c, export):
                     len(bs),
                     len(art),
                     len(adv),
-                    sum(a["page_share"] for a in adv),
+                    sum((a["page_share"] or 0) for a in adv),
                     pg["status"],
                 ],
             )
@@ -206,44 +273,16 @@ def workbook(c, export):
                         important,
                         [a["id"], a["headline"], a["score"], a["reason"], pg["number"], source],
                     )
-            for serial, a in enumerate(adv, 1):
+            for a in adv:
                 selected.add(a["id"])
                 ct = contacts_by_ad[a["id"]]
                 cttext = ", ".join(v["value"] for v in ct)
                 if a["company_id"]:
                     counted[a["company_id"]].append(cttext)
-                width_cm = cm(a["width"])
-                height_cm = cm(a["height"])
-                area_cm = round(width_cm * height_cm, 1)
-                size = f"{width_cm:g} x {height_cm:g} / {area_cm:g} sq. cm"
-                company = one(c, companies, companies.c.id == a["company_id"]) if a["company_id"] else None
-                primary = label(company["industry"] if company else a["ad_type"]) or "Unclassified"
-                subcategory = label(a["product"] or a["offer"] or a["section"])
-                append(
-                    adverts,
-                    [
-                        serial,
-                        p["name"],
-                        p["edition"],
-                        day,
-                        pg["number"],
-                        size,
-                        height_cm,
-                        width_cm,
-                        area_cm,
-                        a["advertiser"] or (company["name"] if company else "Unidentified"),
-                        ad_color(c, a["crop_id"]),
-                        primary,
-                        subcategory,
-                        label(a["ad_type"]),
-                        f"{width_cm:g} x {height_cm:g}",
-                        cttext,
-                        a["text"],
-                        a["confidence"],
-                        source,
-                        base + "/api/assets/" + a["crop_id"] if a["crop_id"] else "",
-                    ],
-                )
+                company = company_by_id.get(a["company_id"])
+                color = ad_color(c, a["crop_id"], a.get("color_mode"))
+                ad_serial += 1
+                append(adverts, ad_row(ad_serial, p, pg, a, company=company, color=color))
                 append(
                     history,
                     [
@@ -254,7 +293,7 @@ def workbook(c, export):
                         p["edition"],
                         pg["number"],
                         a["headline"],
-                        a["area"],
+                        a.get("area_sq_cm") if a.get("area_sq_cm") is not None else a["area"],
                         a["unit"],
                         a["placement"],
                         a["ad_type"],
@@ -263,10 +302,8 @@ def workbook(c, export):
         for job in jobs_by_paper[p["id"]]:
             for err in errors_by_job[job["id"]]:
                 append(review, [err["id"], err["stage"], err["message"], job["status"]])
-    company_ids = list(counted)
-    company_rows = rows_for_ids(c, companies, companies.c.id, company_ids, companies.c.org_id == oid)
-    alias_rows = rows_for_ids(c, aliases, aliases.c.company_id, company_ids)
-    company_by_id = {co["id"]: co for co in company_rows}
+
+    alias_rows = rows_for_ids(c, aliases, aliases.c.company_id, list(counted))
     aliases_by_company = defaultdict(list)
     for alias in alias_rows:
         aliases_by_company[alias["company_id"]].append(alias["name"])
@@ -298,9 +335,6 @@ def workbook(c, export):
             ws.column_dimensions[get_column_letter(cell.column)].width = max(16, len(cell.value) + 3)
         ws.sheet_view.showGridLines = False
 
-    # Advertisement Details is the primary deliverable. Format it as a
-    # readable register with a dark header, wrapped fields, filters, and a
-    # highlighted actual-size column.
     ws = adverts
     navy = "17365D"
     yellow = "FFF200"
@@ -310,9 +344,8 @@ def workbook(c, export):
     ws.sheet_view.showGridLines = False
     ws.row_dimensions[1].height = 32
     widths = {
-        "A": 9, "B": 22, "C": 16, "D": 14, "E": 8, "F": 26, "G": 14,
-        "H": 14, "I": 15, "J": 30, "K": 16, "L": 22, "M": 24, "N": 20,
-        "O": 17, "P": 26, "Q": 48, "R": 12, "S": 22, "T": 22,
+        "A": 9, "B": 22, "C": 16, "D": 14, "E": 8, "F": 28, "G": 12,
+        "H": 12, "I": 14, "J": 30, "K": 18, "L": 22, "M": 26, "N": 20, "O": 16,
     }
     for column, width in widths.items():
         ws.column_dimensions[column].width = width
@@ -329,14 +362,13 @@ def workbook(c, export):
             cell.border = Border(bottom=thin)
             if cell.row % 2 == 0:
                 cell.fill = PatternFill("solid", fgColor=light)
-        for index in (1, 4, 5, 7, 8, 9, 18):
+        for index in (1, 4, 5, 7, 8, 9):
             row[index - 1].alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
         row[14].fill = PatternFill("solid", fgColor=yellow)
         row[14].font = Font(name="Calibri", size=10, bold=True, color="000000")
         row[6].number_format = "0.0"
         row[7].number_format = "0.0"
         row[8].number_format = "0.0"
-        row[17].number_format = "0%"
     ws.auto_filter.ref = ws.dimensions
     ws.freeze_panes = "A2"
     ws.page_setup.orientation = "landscape"

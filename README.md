@@ -33,6 +33,18 @@ For each news item on a newspaper page, organize:
 
 The current data model has a general article `category`, `subcategory`, `section` and `summary`. The national/international distinction should be represented as a clearly named scope classification in the product taxonomy; it is not currently a dedicated database field. Likewise, advertiser audience/market is not currently a dedicated ad field. Treat these as product requirements for implementation rather than claiming they are already extracted fields.
 
+## Optional YOLO advertisement detection
+
+The default analyzer uses layout heuristics + multi-signal rules. Optionally enable Institutional Newspapers **Stage A segmenter + Stage B crop classifier** (Ultralytics YOLO) for advertisement regions. See [docs/AD_YOLO.md](docs/AD_YOLO.md) for setup, CPU notes, and **non-commercial model Terms of Use**.
+
+```powershell
+cd backend
+pip install -r requirements-yolo.txt
+# Accept HF model terms / place best.pt locally, then:
+# AD_YOLO_ENABLED=1 in .env
+alembic upgrade head
+```
+
 ## Technical flow: PDF se record tak
 
 Yahan “scan” ka matlab uploaded newspaper PDF ke pages ko parse aur OCR karna hai. Har page ka original render aur extracted content database records se linked rehta hai, taaki admin result ko source page par verify kar sake.

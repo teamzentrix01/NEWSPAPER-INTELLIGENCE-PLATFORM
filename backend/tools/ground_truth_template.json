@@ -1,0 +1,17 @@
+{
+  "description": "Annotate advertisement boxes in PDF page coordinates (top-left origin). Replace IDs after upload.",
+  "pages": [
+    {
+      "newspaper_id": "REPLACE_WITH_NEWSPAPER_UUID",
+      "page_number": 2,
+      "notes": "Bottom-right image-heavy medical/clinic advertisement",
+      "boxes": []
+    },
+    {
+      "newspaper_id": "REPLACE_WITH_NEWSPAPER_UUID",
+      "page_number": 4,
+      "notes": "Bottom-left notice and bottom-right pink promotional ad as separate boxes",
+      "boxes": []
+    }
+  ]
+}

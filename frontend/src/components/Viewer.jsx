@@ -3,19 +3,11 @@ import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { all, names, useRead, useSession } from "../lib/platform";
 const colors = {
-  Article: "#2563eb",
-  Ad: "#e11d48",
-  Editorial: "#d97706",
+  Ad: "#ca8a04",
   Other: "#64748b",
 };
-const type = (k) =>
-  k === "advertisement"
-    ? "Ad"
-    : ["regular_news", "important_news", "text", "article"].includes(k)
-      ? "Article"
-      : ["editorial", "sponsored"].includes(k)
-        ? "Editorial"
-        : "Other";
+const type = (k) => (k === "advertisement" ? "Ad" : "Other");
+const isNonAd = (k) => k !== "advertisement";
 const ptToCm = (value) => Math.round((Number(value || 0) * 0.0352777778) * 10) / 10;
 const display = (value) => value || "-";
 export default function Viewer({ initialPaper, initialPage }) {
@@ -23,7 +15,7 @@ export default function Viewer({ initialPaper, initialPage }) {
     [chosen, pick] = useState(initialPaper),
     [pageId, num] = useState(initialPage),
     [selected, sel] = useState(""),
-    [filter, setFilter] = useState("All"),
+    [filter, setFilter] = useState("Ad"),
     [version, refresh] = useState(0),
     [cat, setCat] = useState("regular_news"),
     [note, setNote] = useState(""),
@@ -56,9 +48,12 @@ export default function Viewer({ initialPaper, initialPage }) {
   const tasks = pageSheet?.review_tasks;
   const advertisements = pageSheet?.advertisements || [];
   const articles = pageSheet?.articles || [];
-  const shown = (pageSheet?.blocks || []).filter(
-    (b) => filter === "All" || type(b.kind) === filter,
-  );
+  const shown = (pageSheet?.blocks || []).filter((b) => {
+    if (isNonAd(b.kind)) return false;
+    if (filter === "Ad") return b.kind === "advertisement";
+    if (filter === "All") return b.kind === "advertisement";
+    return type(b.kind) === filter;
+  });
   const b = shown.find((x) => x.id === selected) || shown[0],
     task = tasks
       ?.filter((t) => t.entity_type === "block" && t.entity_id === b?.id)
@@ -140,13 +135,23 @@ export default function Viewer({ initialPaper, initialPage }) {
               {reprocessing ? "Starting..." : "Reprocess PDF"}
             </button>
           )}
-          {["All", "Article", "Ad", "Editorial"].map((f) => (
+          {[
+            ["Ad", "Ads only"],
+            ["All", "All regions"],
+          ].map(([f, label]) => (
             <button
               className={"btn " + (filter === f ? "pri" : "sec")}
               key={f}
               onClick={() => setFilter(f)}
+              title={
+                f === "All"
+                  ? "Debug: show every extracted region"
+                  : f === "Ad"
+                    ? "Highlight confirmed advertisements only"
+                    : undefined
+              }
             >
-              {f}
+              {label}
             </button>
           ))}
         </div>
@@ -227,7 +232,9 @@ export default function Viewer({ initialPaper, initialPage }) {
               shown.map((x) => {
                 if (!Array.isArray(x.bbox) || x.bbox.length !== 4) return null;
                 const [l, t, r, bt] = x.bbox;
+                const isAd = x.kind === "advertisement";
                 const c = colors[type(x.kind)];
+                const debugAll = filter === "All";
                 return (
                   <button
                     key={x.id}
@@ -237,7 +244,10 @@ export default function Viewer({ initialPaper, initialPage }) {
                       " block " +
                       (x.reading_order + 1)
                     }
-                    title={x.text?.slice(0, 100) || x.kind}
+                    title={
+                      (isAd ? "Advertisement: " : "Region: ") +
+                      (x.text?.slice(0, 100) || x.kind)
+                    }
                     className="absolute rounded"
                     onClick={() => sel(x.id)}
                     style={{
@@ -245,34 +255,38 @@ export default function Viewer({ initialPaper, initialPage }) {
                       top: (100 * t) / pageHeight + "%",
                       width: (100 * (r - l)) / pageWidth + "%",
                       height: (100 * (bt - t)) / pageHeight + "%",
-                      border: "2px solid " + c,
-                      background: c + (b?.id === x.id ? "40" : "14"),
-                      zIndex: b?.id === x.id ? 3 : 1,
-                      pointerEvents: b?.id === x.id ? "auto" : "none",
+                      border:
+                        (isAd ? "2px solid " : debugAll ? "1px dashed " : "2px solid ") +
+                        c,
+                      background: c + (b?.id === x.id ? "40" : isAd ? "18" : "0A"),
+                      zIndex: isAd || b?.id === x.id ? 3 : 1,
+                      pointerEvents: b?.id === x.id || isAd ? "auto" : "none",
+                      opacity: !isAd && debugAll ? 0.55 : 1,
                     }}
                   />
                 );
               })}
           </div>
           <div className="flex justify-center gap-3 mt-3 text-xs mu">
-            {Object.entries(colors)
-              .slice(0, 3)
-              .map(([k, c]) => (
-                <span key={k}>
-                  <i
-                    className="inline-block w-3 h-3 rounded mr-1"
-                    style={{ background: c }}
-                  />
-                  {k}
-                </span>
-              ))}
+            <span>Showing confirmed advertisements only</span>
+            <span>
+              <i
+                className="inline-block w-3 h-3 rounded mr-1"
+                style={{ background: colors.Ad }}
+              />
+              Ad
+            </span>
           </div>
           <div className="mt-4 border-t bd pt-3">
-            <div className="text-xs font-semibold mb-2">Blocks on this page</div>
+            <div className="text-xs font-semibold mb-2">
+              {filter === "Ad" ? "Advertisements on this page" : "Blocks on this page"}
+            </div>
             <div className="max-h-44 overflow-auto space-y-1">
               {!shown.length && (
                 <p className="mu text-xs">
-                  No {filter === "All" ? "extracted" : filter.toLowerCase()} blocks on this page.
+                  {filter === "Ad"
+                    ? "No confirmed advertisements on this page."
+                    : `No ${filter === "All" ? "extracted" : filter.toLowerCase()} blocks on this page.`}
                 </p>
               )}
               {shown.map((x) => (
@@ -401,22 +415,51 @@ export default function Viewer({ initialPaper, initialPage }) {
                   </thead>
                   <tbody>
                     {advertisements.map((ad, index) => {
-                      const width = ptToCm(ad.width);
-                      const height = ptToCm(ad.height);
-                      const area = Math.round(width * height * 10) / 10;
+                      const width =
+                        ad.width_cm != null ? ad.width_cm : ptToCm(ad.width);
+                      const height =
+                        ad.height_cm != null ? ad.height_cm : ptToCm(ad.height);
+                      const area =
+                        ad.area_sq_cm != null
+                          ? ad.area_sq_cm
+                          : Math.round(width * height * 10) / 10;
                       return (
                         <tr key={ad.id} className="border-b bd align-top">
                           <td className="p-2">{index + 1}</td>
-                          <td className="p-2 font-medium">{display(ad.advertiser)}</td>
-                          <td className="p-2">{width} x {height} / {area} sq. cm</td>
+                          <td className="p-2 font-medium">
+                            {display(ad.advertiser || ad.advertiser_raw)}
+                          </td>
+                          <td className="p-2">
+                            {display(
+                              ad.ad_size_display ||
+                                `${width} × ${height} / ${area} sq. cm`,
+                            )}
+                          </td>
                           <td className="p-2">{height}</td>
                           <td className="p-2">{width}</td>
                           <td className="p-2">{area}</td>
-                          <td className="p-2">{display(ad.color)}</td>
-                          <td className="p-2">{display(ad.industry || ad.ad_type)}</td>
-                          <td className="p-2">{display(ad.product || ad.offer || ad.section)}</td>
+                          <td className="p-2">
+                            {display(ad.color_mode || ad.color)}
+                          </td>
+                          <td className="p-2">
+                            {display(
+                              ad.primary_category || ad.industry || ad.ad_type,
+                            )}
+                          </td>
+                          <td className="p-2">
+                            {display(
+                              ad.sub_category ||
+                                ad.product ||
+                                ad.offer ||
+                                ad.section,
+                            )}
+                          </td>
                           <td className="p-2">{display(ad.ad_type)}</td>
-                          <td className="p-2 bg-yellow-100 font-semibold">{width} x {height}</td>
+                          <td className="p-2 bg-yellow-100 font-semibold">
+                            {display(
+                              ad.actual_ad_size || `${width} × ${height}`,
+                            )}
+                          </td>
                         </tr>
                       );
                     })}

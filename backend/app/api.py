@@ -129,6 +129,32 @@ class CompanyEdit(Input):
     website: str | None = None
 
 
+class AdEdit(Input):
+    advertiser: str | None = None
+    primary_category: str | None = None
+    sub_category: str | None = None
+    ad_type: str | None = None
+    color_mode: Literal["Color", "Black and White"] | None = None
+    actual_ad_size: str | None = None
+    width_cm: float | None = None
+    height_cm: float | None = None
+    area_sq_cm: float | None = None
+    ad_size_display: str | None = None
+    company_id: UUID | None = None
+    status: str | None = None
+    bbox: list[float] | None = None
+    text: str | None = None
+    ocr_clean: str | None = None
+
+
+class ManualAdIn(Input):
+    page_id: UUID
+    bbox: list[float] = Field(min_length=4, max_length=4)
+    advertiser: str | None = None
+    text: str | None = None
+    mark_as: Literal["advertisement", "editorial"] = "advertisement"
+
+
 class ReviewEdit(Input):
     text: str | None = None
     category: Literal["regular_news", "important_news", "editorial", "sponsored"] | None = None
@@ -357,11 +383,19 @@ def list_route(path, t):
         category: str | None = None,
         language: str | None = None,
         ad_type: str | None = None,
+        primary_category: str | None = None,
+        sub_category: str | None = None,
+        color_mode: str | None = None,
         publication_date: date | None = None,
+        publication_date_from: date | None = None,
+        publication_date_to: date | None = None,
         edition: str | None = None,
+        publication: str | None = None,
         city: str | None = None,
         status: str | None = None,
         min_area: float | None = None,
+        min_area_sq_cm: float | None = None,
+        min_confidence: float | None = None,
         min_importance: float | None = None,
         u=Depends(auth),
     ):
@@ -373,6 +407,9 @@ def list_route(path, t):
             category=category,
             language=language,
             ad_type=ad_type,
+            primary_category=primary_category,
+            sub_category=sub_category,
+            color_mode=color_mode,
             status=status,
         ).items():
             if v is not None and k in t.c:
@@ -381,14 +418,24 @@ def list_route(path, t):
             stmt = stmt.where(t.c.id == str(newspaper_id))
         if min_area is not None and t is ads:
             stmt = stmt.where(t.c.area >= min_area)
+        if min_area_sq_cm is not None and t is ads and "area_sq_cm" in t.c:
+            stmt = stmt.where(t.c.area_sq_cm >= min_area_sq_cm)
+        if min_confidence is not None and "confidence" in t.c:
+            stmt = stmt.where(t.c.confidence >= min_confidence)
         if min_importance is not None and t is articles:
             stmt = stmt.where(t.c.score >= min_importance)
-        if publication_date or edition:
+        if publication_date or edition or publication or publication_date_from or publication_date_to:
             ps = select(papers.c.id).where(papers.c.org_id == u["org_id"])
             if publication_date:
                 ps = ps.where(papers.c.publication_date == publication_date)
+            if publication_date_from:
+                ps = ps.where(papers.c.publication_date >= publication_date_from)
+            if publication_date_to:
+                ps = ps.where(papers.c.publication_date <= publication_date_to)
             if edition:
                 ps = ps.where(papers.c.edition == edition)
+            if publication:
+                ps = ps.where(papers.c.name.icontains(publication, autoescape=True))
             if t is papers or "paper_id" in t.c:
                 stmt = stmt.where((t.c.id if t is papers else t.c.paper_id).in_(ps))
         if city and t is companies:
@@ -404,17 +451,55 @@ def list_route(path, t):
         if q:
             cols = [
                 t.c[k]
-                for k in ("name", "headline", "advertiser", "text", "summary", "reason")
+                for k in (
+                    "name",
+                    "headline",
+                    "advertiser",
+                    "advertiser_raw",
+                    "client_name_normalized",
+                    "text",
+                    "summary",
+                    "reason",
+                    "primary_category",
+                    "sub_category",
+                )
                 if k in t.c
             ]
             if cols:
                 stmt = stmt.where(or_(*(v.icontains(q, autoescape=True) for v in cols)))
         order = t.c.created_at.desc() if sort == "newest" else t.c.created_at.asc()
         with engine.connect() as c:
-            return [
+            records = [
                 dict(x)
                 for x in c.execute(stmt.order_by(order, t.c.id).offset(offset).limit(limit)).mappings()
             ]
+            if t is ads and records:
+                paper_map = {
+                    p["id"]: p
+                    for p in rows(
+                        c,
+                        papers,
+                        papers.c.id.in_({r["paper_id"] for r in records}),
+                        papers.c.org_id == u["org_id"],
+                    )
+                }
+                page_map = {
+                    p["id"]: p
+                    for p in rows(
+                        c,
+                        pages,
+                        pages.c.id.in_({r["page_id"] for r in records}),
+                        pages.c.org_id == u["org_id"],
+                    )
+                }
+                for record in records:
+                    paper = paper_map.get(record["paper_id"], {})
+                    page = page_map.get(record["page_id"], {})
+                    record["publication"] = paper.get("name")
+                    record["edition"] = paper.get("edition")
+                    record["issue_date"] = paper.get("publication_date")
+                    record["page_number"] = page.get("number")
+            return records
 
 
 for route, t in [
@@ -453,6 +538,16 @@ def reprocess_newspaper(pid: UUID, background_tasks: BackgroundTasks = None, u=D
     return result
 
 
+@app.get("/api/ad-detection/status")
+def ad_detection_status(u=Depends(auth)):
+    """Report YOLO Stage A+B readiness without inventing successful detections."""
+    from . import ad_yolo
+
+    status = ad_yolo.model_status()
+    status["org_id"] = str(u["org_id"])
+    return status
+
+
 @app.get("/api/pages/{pid}/blocks")
 def get_blocks(pid: UUID, u=Depends(auth)):
     with engine.connect() as c:
@@ -472,7 +567,10 @@ def get_blocks(pid: UUID, u=Depends(auth)):
         ).mappings().all()
         from .report import ad_color
 
-        advertisements = [dict(row, color=ad_color(c, row["crop_id"])) for row in page_ads]
+        advertisements = [
+            dict(row, color=ad_color(c, row["crop_id"], row.get("color_mode")))
+            for row in page_ads
+        ]
         return {
             "coordinate_system": "displayed page, top-left origin, PDF points",
             "page": pg,
@@ -641,12 +739,184 @@ def continuation(aid: UUID, body: ContinuationIn, u=Depends(edit)):
 def advertisement_detail(aid: UUID, u=Depends(auth)):
     with engine.connect() as c:
         rec = scoped(c, ads, aid, u["org_id"])
+        paper = scoped(c, papers, rec["paper_id"], u["org_id"])
+        page = scoped(c, pages, rec["page_id"], u["org_id"])
+        from .report import ad_color
+
         return {
             **rec,
+            "publication": paper.get("name"),
+            "edition": paper.get("edition"),
+            "issue_date": paper.get("publication_date"),
+            "page_number": page.get("number"),
+            "color": ad_color(c, rec.get("crop_id"), rec.get("color_mode")),
             "contacts": rows(c, contacts, contacts.c.ad_id == str(aid)),
             "company_matches": rows(c, matches, matches.c.ad_id == str(aid)),
             "evidence": rows(c, evidence, evidence.c.entity_id == str(aid)),
+            "page": page,
+            "newspaper": paper,
         }
+
+
+@app.patch("/api/advertisements/{aid}")
+def update_advertisement(aid: UUID, body: AdEdit, u=Depends(edit)):
+    values = body.model_dump(exclude_none=True)
+    if not values:
+        raise HTTPException(422, "No changes supplied")
+    with engine.begin() as c:
+        rec = scoped(c, ads, aid, u["org_id"])
+        if "company_id" in values:
+            scoped(c, companies, values["company_id"], u["org_id"])
+            values["company_id"] = str(values["company_id"])
+        if "advertiser" in values:
+            from . import ad_intelligence
+
+            values["advertiser_raw"] = values["advertiser"]
+            values["client_name_normalized"] = ad_intelligence.client_key(values["advertiser"])
+        if "ocr_clean" in values and "text" not in values:
+            values["text"] = values["ocr_clean"]
+        if "text" in values and "ocr_clean" not in values:
+            values["ocr_clean"] = values["text"]
+        if "bbox" in values:
+            box = values["bbox"]
+            if len(box) != 4:
+                raise HTTPException(422, "bbox must be [x0,y0,x1,y1]")
+            values["bbox"] = [float(v) for v in box]
+            values["width"] = values["bbox"][2] - values["bbox"][0]
+            values["height"] = values["bbox"][3] - values["bbox"][1]
+            values["area"] = values["width"] * values["height"]
+            # Preserve previous geometry in audit; corrected box becomes the active crop source.
+            log(
+                c,
+                u,
+                "advertisement.bbox_correct",
+                aid,
+                before={"bbox": rec.get("bbox")},
+                after={"bbox": values["bbox"]},
+            )
+        if {"width_cm", "height_cm"} & values.keys():
+            width_cm = values.get("width_cm", rec.get("width_cm"))
+            height_cm = values.get("height_cm", rec.get("height_cm"))
+            if width_cm is not None and height_cm is not None:
+                area = values.get("area_sq_cm")
+                if area is None:
+                    area = round(float(width_cm) * float(height_cm), 1)
+                    values["area_sq_cm"] = area
+                values.setdefault(
+                    "ad_size_display",
+                    f"{float(width_cm):g} × {float(height_cm):g} / {float(area):g} sq. cm",
+                )
+                values["dimension_source"] = "manual_correction"
+                values["dimension_confidence"] = 1.0
+        before = {key: rec.get(key) for key in values}
+        change(c, ads, str(aid), **values)
+        log(c, u, "advertisement.update", aid, before=before, after=values)
+        return scoped(c, ads, aid, u["org_id"])
+
+
+@app.post("/api/advertisements/manual", status_code=201)
+def create_manual_advertisement(body: ManualAdIn, u=Depends(edit)):
+    """Create or reject an advertisement from a manually drawn page box."""
+    from . import ad_intelligence
+    from .extract import language
+    from io import BytesIO
+    from PIL import Image
+
+    with engine.begin() as c:
+        page = scoped(c, pages, body.page_id, u["org_id"])
+        paper = scoped(c, papers, page["paper_id"], u["org_id"])
+        box = [float(v) for v in body.bbox]
+        if body.mark_as == "editorial":
+            block_id = add(
+                c,
+                blocks,
+                org_id=u["org_id"],
+                page_id=str(body.page_id),
+                kind="other",
+                bbox=box,
+                reading_order=9000,
+                text=body.text or "",
+                language=language(body.text or ""),
+                confidence=1.0,
+            )
+            log(c, u, "advertisement.mark_editorial", block_id, after={"bbox": box})
+            return {"status": "editorial", "block_id": block_id}
+
+        # Avoid duplicates on the same page.
+        for existing in rows(c, ads, ads.c.page_id == str(body.page_id)):
+            from .ad_decision import boxes_nearly_duplicate
+
+            if existing.get("bbox") and boxes_nearly_duplicate(box, existing["bbox"]):
+                return {"status": "exists", "id": existing["id"]}
+
+        text = body.text or ""
+        enriched = ad_intelligence.enrich_advertisement(
+            text, box[2] - box[0], box[3] - box[1], page=page
+        )
+        crop_id = None
+        if page.get("image_id"):
+            img = Image.open(BytesIO(storage.read(one(c, assets, assets.c.id == page["image_id"]))))
+            sx, sy = img.width / page["width"], img.height / page["height"]
+            crop = img.crop(
+                (
+                    int(box[0] * sx),
+                    int(box[1] * sy),
+                    max(int(box[2] * sx), int(box[0] * sx) + 1),
+                    max(int(box[3] * sy), int(box[1] * sy) + 1),
+                )
+            )
+            out = BytesIO()
+            crop.save(out, format="PNG")
+            crop_id = storage.put(c, u["org_id"], out.getvalue(), "image/png")
+            enriched = ad_intelligence.enrich_advertisement(
+                text, box[2] - box[0], box[3] - box[1], crop_image=crop, page=page
+            )
+        block_id = add(
+            c,
+            blocks,
+            org_id=u["org_id"],
+            page_id=str(body.page_id),
+            kind="advertisement",
+            bbox=box,
+            reading_order=9000,
+            text=text,
+            language=language(text),
+            confidence=1.0,
+        )
+        ad_id = add(
+            c,
+            ads,
+            org_id=u["org_id"],
+            paper_id=paper["id"],
+            page_id=str(body.page_id),
+            advertiser=body.advertiser or enriched.get("advertiser"),
+            advertiser_raw=body.advertiser or enriched.get("advertiser_raw"),
+            client_name_normalized=enriched.get("client_name_normalized"),
+            headline=(text.splitlines()[0] if text else "Manual advertisement")[:180],
+            ad_type=enriched.get("ad_type") or "display",
+            primary_category=enriched.get("primary_category"),
+            sub_category=enriched.get("sub_category"),
+            color_mode=enriched.get("color_mode"),
+            text=text,
+            bbox=box,
+            width=box[2] - box[0],
+            height=box[3] - box[1],
+            area=(box[2] - box[0]) * (box[3] - box[1]),
+            width_cm=enriched.get("width_cm"),
+            height_cm=enriched.get("height_cm"),
+            area_sq_cm=enriched.get("area_sq_cm"),
+            ad_size_display=enriched.get("ad_size_display"),
+            actual_ad_size=enriched.get("actual_ad_size"),
+            dimension_source="manual_correction",
+            dimension_confidence=1.0,
+            unit="PDF pt",
+            crop_id=crop_id,
+            language=language(text),
+            confidence=1.0,
+            status="verified",
+        )
+        log(c, u, "advertisement.manual_create", ad_id, after={"bbox": box, "block_id": block_id})
+        return {"status": "created", "id": ad_id, "block_id": block_id}
 
 
 @app.get("/api/companies/{cid}")

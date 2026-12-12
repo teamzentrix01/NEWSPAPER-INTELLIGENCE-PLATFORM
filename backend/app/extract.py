@@ -25,7 +25,7 @@ from .db import (
     rows,
     runs,
 )
-from . import intelligence, storage
+from . import ad_candidates, ad_decision, ad_intelligence, ad_ocr, intelligence, storage
 from .performance import current, measure
 
 DetectorFactory.seed = 0
@@ -305,10 +305,10 @@ def extract_page(c, paper, pg, page):
         )
 
 
-def save_finding(c, paper, pg, rs, f, run):
+def save_finding(c, paper, pg, rs, f, run, bbox_override=None, page_image=None):
     oid = pg["org_id"]
-    rs = sorted(rs, key=lambda r: r["reading_order"])
-    txt = "\n".join(r["text"] for r in rs)
+    rs = sorted(rs, key=lambda r: r.get("reading_order", 0))
+    txt = "\n".join((r.get("text") or "") for r in rs)
     common = dict(
         org_id=oid,
         paper_id=paper["id"],
@@ -322,11 +322,33 @@ def save_finding(c, paper, pg, rs, f, run):
         from .ingest import lock_org
 
         lock_org(c, oid)
-        boxes = [r["bbox"] for r in rs]
-        x, y = min(b[0] for b in boxes), min(b[1] for b in boxes)
-        right, bottom = max(b[2] for b in boxes), max(b[3] for b in boxes)
+        primary = rs[0] if rs else {}
+        detection_source = primary.get("candidate_source") or (
+            "yolo_ad"
+            if "yolo_advertisement" in (primary.get("visual_signals") or [])
+            else "heuristic"
+        )
+        primary_cls_conf = primary.get("classification_confidence")
+        if primary_cls_conf is None and primary.get("visual_score") and detection_source == "yolo_ad":
+            primary_cls_conf = primary.get("visual_score")
+        if bbox_override and len(bbox_override) == 4:
+            x, y, right, bottom = map(float, bbox_override)
+        else:
+            boxes = [r["bbox"] for r in rs]
+            x, y = min(b[0] for b in boxes), min(b[1] for b in boxes)
+            right, bottom = max(b[2] for b in boxes), max(b[3] for b in boxes)
         w, h = right - x, bottom - y
-        img = Image.open(BytesIO(storage.read(one(c, assets, assets.c.id == pg["image_id"]))))
+        img = page_image or Image.open(
+            BytesIO(storage.read(one(c, assets, assets.c.id == pg["image_id"])))
+        )
+        # Keep crops tight to the advertisement panel, not surrounding columns.
+        refined = ad_candidates.refine_bbox_to_content(
+            img,
+            {"width": pg["width"], "height": pg["height"]},
+            [x, y, right, bottom],
+        )
+        x, y, right, bottom = map(float, refined)
+        w, h = right - x, bottom - y
         sx, sy = img.width / pg["width"], img.height / pg["height"]
         crop = img.crop(
             (
@@ -338,34 +360,85 @@ def save_finding(c, paper, pg, rs, f, run):
         )
         out = BytesIO()
         crop.save(out, format="PNG")
+        crop_bytes = out.getvalue()
+        # Re-OCR the advertisement crop so page masthead / neighbor columns
+        # are not copied from overlapping page-level text blocks.
+        with measure("ad_crop_ocr_seconds"):
+            ocr = ad_ocr.ocr_advertisement_crop(crop)
+        scoped_fallback = ad_ocr.text_from_blocks_inside_bbox(rs, [x, y, right, bottom])
+        # Imprint / RNI panels are mostly "noise" lines by design — keep block text.
+        imprint_text = ""
+        if any(r.get("candidate_source") == "imprint_box" for r in rs):
+            imprint_text = "\n".join((r.get("text") or "").strip() for r in rs).strip()
+        ocr_raw = ocr["ocr_raw"] or scoped_fallback or imprint_text
+        ocr_clean = (
+            ocr["ocr_clean"]
+            or ad_ocr.clean_hindi_spacing(scoped_fallback)
+            or imprint_text
+        )
+        txt = ocr_clean or ocr_raw or scoped_fallback or imprint_text
+        enriched = ad_intelligence.enrich_advertisement(
+            txt, w, h, crop_image=crop, page=pg, finding=f
+        )
         pos = lambda v, names: names[min(2, max(0, int(v * 3)))]
         placement = (
             pos((y + h / 2) / pg["height"], ["top", "middle", "bottom"])
             + "-"
             + pos((x + w / 2) / pg["width"], ["left", "center", "right"])
         )
+        advertiser = enriched["advertiser"] or f.advertiser
+        common = dict(
+            common,
+            language=language(txt),
+            headline=(txt.splitlines()[0] if txt.strip() else f.headline)[:180],
+        )
         eid = add(
             c,
             ads,
             **common,
-            advertiser=f.advertiser,
-            ad_type=f.ad_type,
+            advertiser=advertiser,
+            advertiser_raw=enriched["advertiser_raw"] or advertiser,
+            client_name_normalized=enriched["client_name_normalized"],
+            ad_type=enriched["ad_type"] or f.ad_type,
             brand=f.brand,
             product=f.product,
             offer=f.offer,
             call_to_action=f.call_to_action,
             section=f.section,
+            primary_category=enriched["primary_category"],
+            sub_category=enriched["sub_category"],
+            color_mode=enriched["color_mode"],
             text=txt,
+            ocr_raw=ocr_raw,
+            ocr_clean=ocr_clean,
+            ocr_lines=ocr.get("ocr_lines") or [],
+            ocr_confidence=ocr.get("ocr_confidence"),
             placement=placement,
             bbox=[x, y, right, bottom],
             width=w,
             height=h,
             area=w * h,
-            unit="PDF pt",
+            width_cm=enriched["width_cm"],
+            height_cm=enriched["height_cm"],
+            area_sq_cm=enriched["area_sq_cm"],
+            ad_size_display=enriched["ad_size_display"],
+            actual_ad_size=enriched["actual_ad_size"],
+            dimension_source=enriched["dimension_source"],
+            dimension_confidence=enriched["dimension_confidence"],
+            unit=enriched["unit"],
             page_share=100 * w * h / (pg["width"] * pg["height"]),
-            crop_id=storage.put(c, oid, out.getvalue(), "image/png")
+            classification_confidence=(
+                primary_cls_conf
+                if primary_cls_conf is not None
+                else enriched["classification_confidence"]
+            ),
+            company_match_confidence=enriched["company_match_confidence"],
+            detection_source=detection_source,
+            crop_id=storage.put(c, oid, crop_bytes, "image/png"),
         )
-        norm = " ".join((f.advertiser or "").casefold().split())
+        norm = enriched["client_name_normalized"] or " ".join(
+            (advertiser or "").casefold().split()
+        )
         candidates = (
             rows(
                 c,
@@ -399,7 +472,7 @@ def save_finding(c, paper, pg, rs, f, run):
         if len(plausible) == 1:
             cid = plausible[0]["company_id"]
             change(c, matches, plausible[0]["id"], status="linked")
-        elif norm and not candidates:
+        elif norm and advertiser and enriched["company_match_confidence"] >= 0.62:
             profile = {
                 v.kind: v.value for v in f.contacts if v.kind in ("website", "city", "state", "country")
             }
@@ -407,14 +480,22 @@ def save_finding(c, paper, pg, rs, f, run):
                 c,
                 companies,
                 org_id=oid,
-                name=f.advertiser,
+                name=advertiser,
                 normalized_name=norm,
-                industry=f.industry,
+                industry=f.industry or enriched["primary_category"],
                 status="extracted",
                 **profile
             )
         if cid:
-            change(c, ads, eid, company_id=cid)
+            change(
+                c,
+                ads,
+                eid,
+                company_id=cid,
+                company_match_confidence=max(
+                    enriched["company_match_confidence"], 0.85 if plausible else 0.7
+                ),
+            )
         else:
             add(
                 c,
@@ -425,16 +506,16 @@ def save_finding(c, paper, pg, rs, f, run):
                 reason="Confirm advertiser identity",
                 status="needs_review",
             )
-        if cid and f.advertiser:
+        if cid and advertiser:
             for r in rs:
-                if f.advertiser in r["text"]:
+                if advertiser in r["text"]:
                     add(
                         c,
                         evidence,
                         org_id=oid,
                         entity_id=cid,
                         field="name",
-                        quote=f.advertiser,
+                        quote=advertiser,
                         block_id=r["id"],
                         run_id=run,
                     )
@@ -503,36 +584,128 @@ def save_finding(c, paper, pg, rs, f, run):
     return eid
 
 
+def _existing_ad_boxes(c, page_id):
+    return [row["bbox"] for row in rows(c, ads, ads.c.page_id == page_id) if row.get("bbox")]
+
+
+def _synthetic_block(candidate, reading_order):
+    return {
+        "id": None,
+        "text": candidate.get("text") or "",
+        "bbox": candidate["bbox"],
+        "kind": candidate.get("kind") or "image",
+        "confidence": candidate.get("visual_score"),
+        "reading_order": reading_order,
+        "visual_score": candidate.get("visual_score", 0),
+        "visual_signals": candidate.get("visual_signals") or [],
+        "candidate_source": candidate.get("candidate_source"),
+    }
+
+
 def analyze_page(c, paper, pg):
     metrics = current()
     if metrics is not None:
         metrics["advertisement_count"] = 0
         metrics["news_count"] = 0
+        metrics["visual_candidates"] = 0
     ordered = sorted(rows(c, blocks, blocks.c.page_id == pg["id"]), key=lambda b: b["reading_order"])
-    for start in range(0, max(1, len(ordered)), 20):
-        batch = ordered[start : start + 20]
+    page_meta = {"width": pg.get("width"), "height": pg.get("height")}
+    known_ad_boxes = _existing_ad_boxes(c, pg["id"])
+    page_image = None
+    if pg.get("image_id"):
+        page_image = Image.open(BytesIO(storage.read(one(c, assets, assets.c.id == pg["image_id"]))))
+
+    # Stage A: split mixed columns, then add high-recall visual candidates.
+    # Prefer Institutional YOLO segment→classify when enabled; else heuristics.
+    from . import ad_yolo
+
+    work_blocks = []
+    for block in ordered:
+        work_blocks.extend(ad_candidates.split_large_text_block(block, page_meta))
+    visual = []
+    yolo_used = False
+    if page_image is not None and ad_yolo.is_enabled():
+        try:
+            with measure("yolo_ad_detection_seconds"):
+                visual = ad_yolo.detect_advertisements(page_image, page_meta)
+            yolo_used = True
+            if metrics is not None:
+                metrics["yolo_ad_candidates"] = len(visual)
+                metrics["yolo_device"] = ad_yolo.detect_device()
+        except Exception as exc:
+            if metrics is not None:
+                metrics["yolo_error"] = str(exc)[:500]
+            # Do not invent detections; fall back to heuristic Stage A.
+            visual = []
+            yolo_used = False
+    if page_image is not None and not yolo_used:
+        with measure("visual_candidate_seconds"):
+            visual = ad_candidates.generate_visual_candidates(page_image, work_blocks, page_meta)
+    elif (
+        page_image is not None
+        and yolo_used
+        and (os.getenv("AD_YOLO_MERGE_HEURISTICS") or "0").strip().lower()
+        in {"1", "true", "yes", "on"}
+    ):
+        with measure("visual_candidate_seconds"):
+            heuristic = ad_candidates.generate_visual_candidates(page_image, work_blocks, page_meta)
+        visual = ad_candidates.dedupe_candidates(list(visual) + list(heuristic))
+    if metrics is not None:
+        metrics["visual_candidates"] = len(visual)
+        metrics["ad_detection_backend"] = "yolo" if yolo_used else "heuristic"
+
+    # Prefer visual boxes for ads; text blocks still classified for notices/classifieds.
+    regions = []
+    for cand in visual:
+        regions.append(_synthetic_block(cand, len(regions)))
+    covered = list(known_ad_boxes)
+    for block in work_blocks:
+        bbox = block.get("bbox")
+        # Skip text/image blocks already covered by a stronger visual candidate.
+        if bbox and any(
+            ad_candidates._iou(bbox, cand["bbox"]) >= 0.45
+            or ad_candidates._containment(bbox, cand["bbox"]) >= 0.6
+            for cand in visual
+        ):
+            continue
+        if page_image is not None and bbox:
+            px = ad_candidates._page_to_px(bbox, page_meta, page_image)
+            score, signals = ad_candidates.visual_region_score(page_image, px)
+        else:
+            score, signals = 0.0, []
+        item = dict(block)
+        item["visual_score"] = score
+        item["visual_signals"] = signals
+        item["reading_order"] = len(regions)
+        regions.append(item)
+
+    run = None
+    for start in range(0, max(1, len(regions)), 20):
+        batch = regions[start : start + 20]
         payload = [
             {
-                "text": b["text"],
-                "bbox": b["bbox"],
-                "kind": b["kind"],
-                "confidence": b["confidence"],
+                "text": b.get("text") or "",
+                "bbox": b.get("bbox"),
+                "kind": b.get("kind"),
+                "confidence": b.get("confidence"),
+                "visual_score": b.get("visual_score", 0),
+                "visual_signals": b.get("visual_signals") or [],
             }
             for b in batch
         ]
-        if os.getenv("AI_BASE_URL") and any(b["kind"] == "image" for b in batch):
+        if os.getenv("AI_BASE_URL") and page_image is not None:
             import base64
 
-            im = Image.open(BytesIO(storage.read(one(c, assets, assets.c.id == pg["image_id"]))))
             for b, item in zip(batch, payload):
-                if b["kind"] == "image":
+                # Attach crops for image/visual candidates (including low-OCR creatives).
+                if (b.get("kind") == "image" or b.get("visual_score", 0) >= 0.4) and b.get("bbox"):
                     x, y, r, bot = b["bbox"]
-                    crop = im.crop(
+                    crop = page_image.crop(
                         (
-                            int(x * im.width / pg["width"]),
-                            int(y * im.height / pg["height"]),
-                            int(r * im.width / pg["width"]),
-                            int(bot * im.height / pg["height"]),
+                            int(x * page_image.width / pg["width"]),
+                            int(y * page_image.height / pg["height"]),
+                            int(r * page_image.width / pg["width"]),
+                            int(bot * page_image.height / pg["height"]),
                         )
                     )
                     crop.thumbnail((768, 768))
@@ -542,7 +715,7 @@ def analyze_page(c, paper, pg):
                         "data:image/jpeg;base64," + base64.b64encode(stream.getvalue()).decode()
                     )
         with measure("ai_classification_seconds"):
-            findings, provider, model, raw = intelligence.classify(payload)
+            findings, provider, model, raw = intelligence.classify(payload, page=page_meta)
         metrics = current()
         if metrics is not None:
             metrics["classification_batches"] = metrics.get("classification_batches", 0) + 1
@@ -559,14 +732,118 @@ def analyze_page(c, paper, pg):
             raw=raw,
         )
         classified = {index for finding in findings for index in finding.blocks}
-        for index, b in enumerate(batch or [None]):
-            if index not in classified:
-                add(c, reviews, org_id=pg["org_id"], entity_type="block" if b else "page",
-                    entity_id=b["id"] if b else pg["id"],
-                    reason="Classification required" if b else "No readable text", status="needs_review")
+        for index, b in enumerate(batch):
+            if index in classified:
+                continue
+            if b.get("id") and not (b.get("text") or "").strip() and b.get("visual_score", 0) < 0.28:
+                change(c, blocks, b["id"], kind="other")
+            elif b.get("id"):
+                add(
+                    c,
+                    reviews,
+                    org_id=pg["org_id"],
+                    entity_type="block",
+                    entity_id=b["id"],
+                    reason="Classification required",
+                    status="needs_review",
+                )
+
         for f in findings:
-            save_finding(c, paper, pg, [batch[n] for n in f.blocks], f, run)
+            region_rows = [batch[n] for n in f.blocks]
+            primary = region_rows[0]
+            # Critical: do not union large editorial text boxes into the ad crop.
+            # Use the candidate/visual bbox as the advertisement boundary.
+            bbox = primary.get("bbox")
+            region = {
+                "text": "\n".join((r.get("text") or "") for r in region_rows),
+                "bbox": bbox,
+                "kind": primary.get("kind"),
+                "visual_score": primary.get("visual_score", 0),
+                "visual_signals": primary.get("visual_signals") or [],
+            }
+            f = intelligence.enforce_advertisement_gate(f, region, page=page_meta)
+
+            if f.category != "advertisement":
+                if primary.get("id") and not region["text"].strip():
+                    change(c, blocks, primary["id"], kind="other")
+                elif primary.get("id") and f.category in ("regular_news", "important_news", "editorial"):
+                    # Persist non-ad findings only for real content blocks.
+                    save_finding(c, paper, pg, [primary], f, run, page_image=page_image)
+                    if metrics is not None:
+                        metrics["news_count"] += 1
+                continue
+
+            if any(ad_decision.boxes_nearly_duplicate(bbox, box) for box in covered):
+                if primary.get("id"):
+                    change(c, blocks, primary["id"], kind="advertisement")
+                continue
+
+            # Fragment gate: only for thin OCR lines without visual support.
+            if (
+                ad_decision.looks_like_ocr_line_fragment(region["text"], bbox=bbox, page=page_meta)
+                and not ad_decision.looks_like_classified_block(region["text"])
+                and region.get("visual_score", 0) < 0.4
+            ):
+                decision = ad_decision.is_advertisement_candidate(
+                    region["text"],
+                    bbox=bbox,
+                    page=page_meta,
+                    kind=region["kind"],
+                    visual_score=region.get("visual_score", 0),
+                    visual_signals=region.get("visual_signals"),
+                )
+                if not decision["is_advertisement"]:
+                    continue
+
+            # Persist a dedicated content block for visual-only ads so the viewer can highlight them.
+            source_rows = region_rows
+            if not primary.get("id"):
+                block_id = add(
+                    c,
+                    blocks,
+                    org_id=pg["org_id"],
+                    page_id=pg["id"],
+                    kind="advertisement",
+                    bbox=bbox,
+                    reading_order=1000 + len(covered),
+                    text=region["text"],
+                    language=language(region["text"]),
+                    confidence=f.confidence,
+                )
+                source_rows = [
+                    {
+                        **primary,
+                        "id": block_id,
+                        "reading_order": 1000 + len(covered),
+                    }
+                ]
+            else:
+                change(c, blocks, primary["id"], kind="advertisement", bbox=bbox)
+
+            ad_id = save_finding(
+                c,
+                paper,
+                pg,
+                source_rows,
+                f,
+                run,
+                bbox_override=bbox,
+                page_image=page_image,
+            )
+            covered.append(bbox)
             if metrics is not None:
-                key = "advertisement_count" if f.category == "advertisement" else "news_count"
-                metrics[key] += 1
+                metrics["advertisement_count"] += 1
+
+            if f.confidence < 0.7 or "uncertain" in (f.reason or "").casefold() or "needs review" in (
+                f.reason or ""
+            ).casefold():
+                add(
+                    c,
+                    reviews,
+                    org_id=pg["org_id"],
+                    entity_type="advertisement",
+                    entity_id=ad_id,
+                    reason="Uncertain advertisement candidate",
+                    status="needs_review",
+                )
     change(c, pages, pg["id"], status="completed")

@@ -19,3 +19,7 @@ openpyxl==3.1.5
 python-multipart==0.0.34
 httpx==0.28.1
 python-dotenv==1.2.1
+
+# Optional YOLO advertisement detection (Stage A segment + Stage B classify).
+# Install when AD_YOLO_ENABLED=1: pip install -r requirements-yolo.txt
+# ultralytics pulls a CPU or CUDA torch wheel depending on your environment.
