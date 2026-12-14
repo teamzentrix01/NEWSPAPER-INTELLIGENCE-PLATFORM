@@ -194,7 +194,7 @@ def score_ocr_result(items):
     return avg * 2 + min(20, dev) * 0.05 + len(items) * 0.1 - noise * 0.8
 
 
-def _fast_crop(crop):
+def _fast_crop(crop, psm=6):
     """Read a local Hindi/English crop and retain line-level TSV evidence."""
     binary = os.getenv("TESSERACT_CMD") or shutil.which("tesseract")
     if not binary and os.name == "nt":
@@ -209,7 +209,7 @@ def _fast_crop(crop):
     try:
         result = subprocess.run(
             [binary, "stdin", "stdout", "--tessdata-dir", str(data), "-l", "hin+eng",
-             "--psm", "6", "-c", "tessedit_create_tsv=1"],
+             "--psm", str(psm), "-c", "tessedit_create_tsv=1"],
             input=buffer.getvalue(), capture_output=True, check=True, timeout=15,
             env=dict(os.environ, OMP_THREAD_LIMIT="1"),
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
@@ -237,7 +237,7 @@ def _fast_crop(crop):
     return items
 
 
-def ocr_advertisement_crop(crop):
+def ocr_advertisement_crop(crop, engine=None):
     """OCR a single advertisement crop; return raw, cleaned, lines, confidence."""
     if crop is None:
         return {
@@ -247,9 +247,12 @@ def ocr_advertisement_crop(crop):
             "ocr_confidence": None,
             "method": "none",
         }
-    if os.getenv("AD_OCR_ENGINE", "auto") != "paddle":
-        fast = _fast_crop(crop)
-        if fast is not None:
+    selected_engine = engine or os.getenv("AD_OCR_ENGINE", "auto")
+    if selected_engine != "paddle":
+        candidates = [_fast_crop(crop, psm) for psm in (6, 4)]
+        candidates = [items for items in candidates if items is not None]
+        if candidates:
+            fast = max(candidates, key=score_ocr_result)
             lines = reading_order_lines(filter_lines_inside_crop(fast), crop.width)
             raw = "\n".join(line["text"] for line in lines)
             return dict(ocr_raw=raw, ocr_clean=clean_hindi_spacing(raw), ocr_lines=lines,

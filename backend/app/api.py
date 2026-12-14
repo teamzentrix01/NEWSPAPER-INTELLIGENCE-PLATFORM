@@ -171,6 +171,10 @@ class ManualAdIn(Input):
     mark_as: Literal["advertisement", "editorial"] = "advertisement"
 
 
+class ManualExtractIn(Input):
+    regions: list[list[float]] = Field(min_length=1, max_length=100)
+
+
 class ReviewEdit(Input):
     text: str | None = None
     category: Literal["regular_news", "important_news", "editorial", "sponsored"] | None = None
@@ -574,8 +578,50 @@ def viewer_page(pid: UUID, u=Depends(auth)):
     with engine.connect() as c:
         pg = scoped(c, pages, pid, u["org_id"])
         columns = [col for col in ads.c if col.name not in {"ocr_lines", "ocr_raw"}]
-        query = select(*columns).where(ads.c.org_id == u["org_id"], ads.c.page_id == str(pid))
+        query = select(*columns).where(
+            ads.c.org_id == u["org_id"],
+            ads.c.page_id == str(pid),
+            ads.c.status != "deleted",
+        )
         return {"page": pg, "advertisements": [dict(row) for row in c.execute(query).mappings()]}
+
+
+@app.post("/api/pages/{pid}/manual-extract")
+def manual_extract(pid: UUID, body: ManualExtractIn, u=Depends(edit)):
+    """Extract each user-drawn region independently from the page render."""
+    from io import BytesIO
+    from PIL import Image
+    from . import ad_intelligence, ad_ocr
+
+    with engine.connect() as c:
+        page = scoped(c, pages, pid, u["org_id"])
+        if not page.get("image_id") or not page.get("width") or not page.get("height"):
+            raise HTTPException(422, "This page has no rendered image yet")
+        image = Image.open(BytesIO(storage.read(one(c, assets, assets.c.id == page["image_id"]))))
+        sx, sy = image.width / page["width"], image.height / page["height"]
+        results = []
+        for index, raw in enumerate(body.regions, 1):
+            if len(raw) != 4:
+                raise HTTPException(422, "Each region must be [x0,y0,x1,y1]")
+            x0, y0, x1, y1 = map(float, raw)
+            x0, y0 = max(0, x0), max(0, y0)
+            x1, y1 = min(float(page["width"]), x1), min(float(page["height"]), y1)
+            if x1 - x0 < 4 or y1 - y0 < 4 or x1 <= x0 or y1 <= y0:
+                raise HTTPException(422, "Each region must have a positive size")
+            crop = image.crop((round(x0 * sx), round(y0 * sy), round(x1 * sx), round(y1 * sy)))
+            # Manual selections get the Hindi Paddle recognizer first. The
+            # normal page pipeline keeps its faster local OCR fallback.
+            ocr = ad_ocr.ocr_advertisement_crop(crop, engine="paddle")
+            text = ocr.get("ocr_clean") or ocr.get("ocr_raw") or ""
+            enriched = ad_intelligence.enrich_advertisement(
+                text, x1 - x0, y1 - y0, crop_image=crop, page=page
+            )
+            results.append({
+                "region_id": f"region-{index:02d}", "bbox": [x0, y0, x1, y1],
+                "text": text, "ocr_lines": ocr.get("ocr_lines", []),
+                "ocr_confidence": ocr.get("ocr_confidence"), **enriched,
+            })
+        return {"page_id": str(pid), "results": results}
 
 
 @app.get("/api/pages/{pid}/blocks")
@@ -842,6 +888,23 @@ def update_advertisement(aid: UUID, body: AdEdit, u=Depends(edit)):
         change(c, ads, str(aid), **values)
         log(c, u, "advertisement.update", aid, before=before, after=values)
         return scoped(c, ads, aid, u["org_id"])
+
+
+@app.delete("/api/advertisements/{aid}")
+def delete_advertisement(aid: UUID, u=Depends(edit)):
+    """Remove a false-positive ad and its generated evidence from the page."""
+    with engine.begin() as c:
+        rec = scoped(c, ads, aid, u["org_id"])
+        linked_blocks = [row["block_id"] for row in rows(c, evidence, evidence.c.entity_id == str(aid)) if row.get("block_id")]
+        c.execute(contacts.delete().where(contacts.c.ad_id == str(aid)))
+        c.execute(matches.delete().where(matches.c.ad_id == str(aid)))
+        c.execute(evidence.delete().where(evidence.c.entity_id == str(aid)))
+        c.execute(reviews.delete().where(reviews.c.entity_type == "advertisement", reviews.c.entity_id == str(aid)))
+        if linked_blocks:
+            c.execute(blocks.delete().where(blocks.c.id.in_(linked_blocks)))
+        c.execute(ads.delete().where(ads.c.id == str(aid)))
+        log(c, u, "advertisement.delete", aid, before={"bbox": rec.get("bbox"), "text": rec.get("text")})
+    return {"status": "deleted", "id": str(aid)}
 
 
 @app.post("/api/advertisements/manual", status_code=201)

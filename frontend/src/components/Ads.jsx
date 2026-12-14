@@ -136,6 +136,7 @@ export default function Ads({ initialTab }) {
     const hit = (v) => (v || "").toLowerCase().includes(needle);
     const byId = new Map(companies.map((c) => [c.id, c]));
     return ads
+      .filter((a) => a.status !== "deleted")
       .filter((a) => {
         const issue = a.issue_date ? String(a.issue_date).slice(0, 10) : "";
         return (
