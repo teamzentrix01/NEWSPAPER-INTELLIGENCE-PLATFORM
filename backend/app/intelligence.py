@@ -118,6 +118,29 @@ def _ad_finding(index, text, decision):
 def enforce_advertisement_gate(finding, region, page=None):
     """Reconcile advertisement labels with the multi-signal + visual gate."""
     text = region.get("text") or ""
+    if finding.category == "advertisement" and ad_decision.looks_like_merged_editorial_region(
+        text,
+        bbox=region.get("bbox"),
+        page=page,
+        visual_signals=region.get("visual_signals"),
+    ):
+        return finding.model_copy(
+            update={
+                "category": "regular_news",
+                "advertiser": None,
+                "ad_type": None,
+                "brand": None,
+                "product": None,
+                "offer": None,
+                "call_to_action": None,
+                "industry": None,
+                "subcategory": None,
+                "contacts": [],
+                "reason": "Wide dense region rejected as a merged editorial block",
+                "confidence": min(0.65, finding.confidence),
+                "score": min(45, finding.score),
+            }
+        )
     decision = ad_decision.is_advertisement_candidate(
         text,
         bbox=region.get("bbox"),

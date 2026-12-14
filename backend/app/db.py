@@ -65,7 +65,30 @@ if database_url.startswith("sqlite"):
     with engine.connect() as connection:
         connection.exec_driver_sql("PRAGMA journal_mode=WAL")
 else:
-    engine = create_engine(database_url, pool_pre_ping=True)
+    # Neon hostname resolution can fail intermittently on Windows networks.
+    # When DATABASE_HOSTADDR is configured, psycopg connects to that address
+    # while retaining DATABASE_URL's hostname for TLS/SNI semantics.
+    postgres_connect_args = {}
+    hostaddr = os.getenv("DATABASE_HOSTADDR", "").strip()
+    if hostaddr:
+        postgres_connect_args["hostaddr"] = hostaddr
+    engine = create_engine(
+        database_url,
+        connect_args=postgres_connect_args,
+        pool_pre_ping=True,
+    )
+
+    @event.listens_for(engine, "connect")
+    def postgres_connection(dbapi_connection, _connection_record):
+        """Allow long OCR/YOLO extraction transactions to finish on Neon.
+
+        Page extraction performs model inference before its final database
+        writes. Neon can otherwise terminate the transaction while it is idle
+        during that inference, leaving pages without rendered image assets.
+        """
+        with dbapi_connection.cursor() as cursor:
+            cursor.execute("SET idle_in_transaction_session_timeout = '30min'")
+            cursor.execute("SET statement_timeout = '30min'")
 
 
 @event.listens_for(engine, "before_cursor_execute")

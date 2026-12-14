@@ -26,19 +26,19 @@ export default function Upload() {
   }
   useEffect(() => {
     if (!jobId) return;
+    const controller = new AbortController();
     let active = true,
       timer,
-      retryDelay = 2200;
+      retryDelay = 4000;
     async function poll() {
       try {
-        const j = await api("jobs/" + jobId);
+        const j = await api("jobs/" + jobId, { signal: controller.signal });
         if (!active) return;
-        retryDelay = 2200;
+        retryDelay = 4000;
         setMessage("");
         setJob(j);
-        if (j.stage?.startsWith("duplicate:")) setPaperId(j.stage.slice(10));
         if (!["failed", "completed"].includes(j.status))
-          timer = setTimeout(poll, 2200);
+          timer = setTimeout(poll, 4000);
       } catch (e) {
         if (!active) return;
         if (e.status && e.status < 500) {
@@ -53,6 +53,7 @@ export default function Upload() {
     poll();
     return () => {
       active = false;
+      controller.abort();
       clearTimeout(timer);
     };
   }, [jobId, retryNonce]);
@@ -72,6 +73,9 @@ export default function Upload() {
       return;
     }
     setBusy(true);
+    setJobId("");
+    setJob(null);
+    setPaperId("");
     setMessage("");
     try {
       const meta = {
@@ -262,12 +266,14 @@ export default function Upload() {
           <small className="mu break-all">{jobId}</small>
           <progress
             className="w-full accent-indigo-600"
-            value={job?.done || 0}
+            value={job?.status === "processing" && !job.done ? undefined : job?.done || 0}
             max={job?.total || 1}
           />
           <p className="text-sm">
             {job?.done || 0} of {job?.total || 0} pages ·{" "}
-            {job?.stage || "ingest"}
+            {job?.stage === "parallel" && job.status === "processing" ? "Analyzing pages in parallel" : job?.status === "processing" && job.total && job.done < job.total
+              ? (job.stage === "extract" ? "Analyzing blocks and ads on page " : "Reading text and layout on page ") + (job.done + 1)
+              : job?.stage || "ingest"}
           </p>
           {job?.status === "failed" && job.errors?.at(-1) && (
             <p role="alert">{job.errors.at(-1).message}</p>

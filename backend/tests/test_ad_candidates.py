@@ -128,6 +128,21 @@ class AdCandidatesTest(unittest.TestCase):
             width_frac = (cand["bbox"][2] - cand["bbox"][0]) / 600
             self.assertLess(width_frac, 0.62, msg=cand["bbox"])
 
+    def test_wide_dense_visual_panel_is_rejected_as_merged_editorial_text(self):
+        text = "\n".join(
+            [
+                "Independent headline one and its ordinary news report continues here",
+                "The report contains details from officials and local residents",
+                "A second headline appears beside the first article on this page",
+                "That separate report contains additional statements and background",
+            ]
+        )
+        self.assertTrue(
+            ad_candidates._looks_like_editorial_column_fill(
+                text, [0, 0, 900, 300], {"width": 1000, "height": 1500}
+            )
+        )
+
     def test_stacked_color_panels_stay_separate(self):
         """Hospital-style color ad above RNI imprint → two candidates, not one mega box."""
         image = Image.new("RGB", (400, 600), (250, 250, 250))
@@ -212,3 +227,20 @@ class AdCandidatesTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class LayoutIsolationTest(unittest.TestCase):
+    def test_three_columns_and_stacked_panels(self):
+        image = Image.new("RGB", (600, 800), "white")
+        draw = ImageDraw.Draw(image)
+        for rect in [(0,600,144,690),(0,700,144,799),(155,600,444,799),(455,600,599,799)]:
+            draw.rectangle(rect, fill="red")
+        draw.line((0,600,599,600), fill="black", width=4)
+        draw.line((0,799,599,799), fill="black", width=4)
+        pieces = ad_candidates.panel_boxes(image, [0,600,600,800])
+        self.assertEqual(len(pieces), 4)
+        self.assertTrue(all(r-l < 310 for l,t,r,b in pieces))
+
+    def test_exclude_cross_column_text(self):
+        blocks = [{"text":"Clinic","bbox":[5,5,95,20]},
+                  {"text":"News","bbox":[5,25,160,55]}]
+        self.assertEqual(ad_candidates.collect_text_for_box([0,0,100,60], blocks), "Clinic")

@@ -2,6 +2,6 @@ import Viewer from "../../components/Viewer";
 export default async function Page({ searchParams }) {
   const query = await searchParams;
   return (
-    <Viewer initialPage={query.page || ""} initialPaper={query.paper || ""} />
+    <Viewer key={JSON.stringify([query.paper, query.page])} initialPage={query.page || ""} initialPaper={query.paper || ""} />
   );
 }

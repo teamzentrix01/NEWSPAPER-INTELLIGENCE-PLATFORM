@@ -66,14 +66,12 @@ def visual_region_score(image, box_px):
     crop = image.crop((x0, y0, x1, y1))
     if crop.width < 8 or crop.height < 8:
         return 0.0, ["too_small"]
-    sample = crop.copy()
+    sample = crop
     sample.thumbnail((160, 160))
     rgb = sample.convert("RGB")
     hsv = sample.convert("HSV")
     sat = ImageStat.Stat(hsv).mean[1]
-    colorful = sum(1 for px in hsv.get_flattened_data() if px[1] > 50) / max(
-        1, sample.width * sample.height
-    )
+    colorful = sum(hsv.getchannel("S").histogram()[51:]) / (sample.width * sample.height)
     edges = sample.convert("L").filter(ImageFilter.FIND_EDGES)
     edge_mean = ImageStat.Stat(edges).mean[0]
     # Uniform white news columns score low; color panels / bordered creatives score higher.
@@ -98,7 +96,7 @@ def visual_region_score(image, box_px):
     return max(0.0, min(1.0, score)), signals
 
 
-def collect_text_for_box(box, blocks, min_overlap=0.15):
+def collect_text_for_box(box, blocks, min_overlap=0.85):
     """Gather OCR/native text mostly inside a candidate without expanding the box."""
     parts = []
     for block in blocks:
@@ -106,7 +104,7 @@ def collect_text_for_box(box, blocks, min_overlap=0.15):
         if not bb:
             continue
         # Prefer containment so neighboring columns are not pulled into ad text.
-        if _containment(bb, box) >= 0.55 or _iou(box, bb) >= max(0.35, min_overlap):
+        if _containment(bb, box) >= min_overlap:
             text = (block.get("text") or "").strip()
             if text:
                 parts.append(text)
@@ -236,15 +234,18 @@ def generate_visual_candidates(image, blocks, page):
                 }
             )
 
-    # 2) Mid/lower-page colored panels from a coarse grid (no PDF image XObjects).
-    # Start above the bottom strip so stacked display ads (hospital above imprint) are both found.
-    grid_y0 = int(image.height * 0.28)
-    cell_w, cell_h = max(32, image.width // 6), max(32, image.height // 8)
+    # Cover the entire page including the final partial row and column.
+    cell_w = min(image.width, max(32, image.width // 6))
+    cell_h = min(image.height, max(32, image.height // 8))
+
+    def starts(length, cell):
+        return [*range(0, length-cell, max(1, cell//2)), length-cell]
+
     h_gap = max(6, int(cell_w * 0.18))
     v_gap = max(6, int(cell_h * 0.18))
     hot = []
-    for y in range(grid_y0, image.height - cell_h, cell_h // 2):
-        for x in range(0, image.width - cell_w, cell_w // 2):
+    for y in starts(image.height, cell_h):
+        for x in starts(image.width, cell_w):
             score, signals = visual_region_score(image, [x, y, x + cell_w, y + cell_h])
             if score >= 0.42:
                 hot.append(([x, y, x + cell_w, y + cell_h], score, signals))
@@ -303,7 +304,72 @@ def generate_visual_candidates(image, blocks, page):
     for imprint in _detect_imprint_candidates(image, blocks, page):
         candidates.append(imprint)
 
-    return dedupe_candidates(candidates)
+    return isolate_panels(image, candidates, blocks, page)
+
+
+def panel_boxes(image, box, depth=0):
+    """Cut at continuous paper gutters between substantial printed panels."""
+    import numpy as np
+
+    left, top, right, bottom = box
+    if depth >= 5 or (right-left < image.width*.22 and bottom-top < image.height*.14):
+        return [box]
+    if right <= left or bottom <= top:
+        return [box]
+    ink = np.asarray(image.crop(box).convert("L")) < 210
+    for axis, extent in enumerate((image.width, image.height)):
+        # Thin horizontal rules can cross an otherwise clear gutter.
+        trim = int(ink.shape[axis] * .04)
+        interior = np.take(ink, range(trim, ink.shape[axis]-trim), axis=axis)
+        density = interior.mean(axis=axis)
+        blank = density < .035
+        margin = int(extent * (.10 if axis == 0 else .06))
+        edges = np.flatnonzero(np.diff(np.r_[False, blank, False]))
+        gaps = []
+        for i, j in zip(edges[::2], edges[1::2]):
+            if i == 0 or j == len(blank):
+                continue
+            framed = axis == 1 and min(density[i-1], density[j]) > .90
+            if framed or j-i >= max(3, extent*(.006 if axis == 0 else .01)):
+                gaps.append((j-i, (i+j)//2))
+        for _, cut in sorted(gaps, reverse=True):
+            if axis == 0 and margin*.9 < min(cut,len(blank)-cut) < extent*.11:
+                continue
+            halves = np.split(ink, [cut], axis=1-axis)
+            if any(half.mean() < .04 for half in halves) or max(cut,len(blank)-cut) < margin:
+                continue
+            first, second = list(box), list(box)
+            first[axis+2] = second[axis] = box[axis] + int(cut)
+            parts = []
+            for side, size in ((first, cut), (second, len(blank)-cut)):
+                if size >= margin:
+                    parts.extend(panel_boxes(image, side, depth+1))
+            return parts
+    return [box]
+
+
+def isolate_panels(image, candidates, blocks, page):
+    result = []
+    for candidate in candidates:
+        px = _page_to_px(candidate["bbox"], page, image)
+        # Compact RNI notices already have a text boundary. The blank
+        # interior of a bordered notice is not a gap between creatives.
+        if candidate.get("candidate_source") == "imprint_box":
+            result.append(candidate)
+            continue
+        pieces = panel_boxes(image, px)
+        if pieces == [px]:
+            result.append(candidate)
+            continue
+        for piece in pieces:
+            score, signals = visual_region_score(image, piece)
+            bbox = refine_bbox_to_content(image, page, _px_to_page(piece, page, image), 0)
+            text = collect_text_for_box(bbox, blocks)
+            if score < .35 or _looks_like_editorial_column_fill(text, bbox, page):
+                continue
+            result.append(dict(candidate, bbox=bbox, text=text, visual_score=score,
+                               visual_signals=signals, source_block_ids=[]))
+    return dedupe_candidates(result)
 
 
 def _merge_boxes(boxes):
@@ -444,6 +510,12 @@ def _looks_like_editorial_column_fill(text, bbox, page):
     width_frac = (bbox[2] - bbox[0]) / max(1.0, float(page["width"]))
     # Wide region + long prose = editorial columns trapped in a bad merge.
     if width_frac >= 0.45 and len(words) >= 80 and body.count("\n") >= 6:
+        return True
+    # A full-width visual panel with ordinary prose is almost always a
+    # grid/colour candidate that swallowed adjacent editorial columns. Keep
+    # compact full-width notices possible, but reject dense multi-column text
+    # before it reaches the advertisement classifier.
+    if width_frac >= 0.70 and len(words) >= 30 and body.count("\n") >= 3:
         return True
     if width_frac >= 0.55 and len(words) >= 55:
         return True

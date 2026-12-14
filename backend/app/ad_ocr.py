@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import re
+import os
+from pathlib import Path
+import shutil
+import subprocess
 from io import BytesIO
 
 from PIL import Image, ImageEnhance, ImageOps
@@ -190,6 +194,49 @@ def score_ocr_result(items):
     return avg * 2 + min(20, dev) * 0.05 + len(items) * 0.1 - noise * 0.8
 
 
+def _fast_crop(crop):
+    """Read a local Hindi/English crop and retain line-level TSV evidence."""
+    binary = os.getenv("TESSERACT_CMD") or shutil.which("tesseract")
+    if not binary and os.name == "nt":
+        binary = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
+    data = Path(os.getenv("OCR_TESSDATA_DIR") or Path(__file__).resolve().parents[1] / "data" / "tessdata")
+    if not binary or not all((data / f"{lang}.traineddata").is_file() for lang in ("hin", "eng")):
+        return None
+    scale = max(1, min(2, 1300 / max(crop.size)))
+    image = crop.resize(tuple(round(side * scale) for side in crop.size), Image.Resampling.LANCZOS)
+    buffer = BytesIO()
+    image.save(buffer, format="PNG")
+    try:
+        result = subprocess.run(
+            [binary, "stdin", "stdout", "--tessdata-dir", str(data), "-l", "hin+eng",
+             "--psm", "6", "-c", "tessedit_create_tsv=1"],
+            input=buffer.getvalue(), capture_output=True, check=True, timeout=15,
+            env=dict(os.environ, OMP_THREAD_LIMIT="1"),
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    except subprocess.TimeoutExpired:
+        return []
+    lines = {}
+    for row in result.stdout.decode("utf8", "replace").splitlines():
+        fields = row.split("\t", 11)
+        if len(fields) != 12 or fields[0] != "5" or not fields[11].strip():
+            continue
+        x, y, w, h, conf = map(float, fields[6:11])
+        lines.setdefault(tuple(fields[1:5]), []).append((x, y, x+w, y+h, conf, fields[11]))
+    items = []
+    for words in lines.values():
+        confidence = sum(w[4] for w in words) / (100 * len(words))
+        if confidence < .35:
+            continue
+        bounds = [min(w[0] for w in words), min(w[1] for w in words),
+                  max(w[2] for w in words), max(w[3] for w in words)]
+        items.append(dict(text=" ".join(w[5] for w in words), confidence=confidence,
+                          bbox=[v / scale for v in bounds]))
+    return items
+
+
 def ocr_advertisement_crop(crop):
     """OCR a single advertisement crop; return raw, cleaned, lines, confidence."""
     if crop is None:
@@ -200,6 +247,14 @@ def ocr_advertisement_crop(crop):
             "ocr_confidence": None,
             "method": "none",
         }
+    if os.getenv("AD_OCR_ENGINE", "auto") != "paddle":
+        fast = _fast_crop(crop)
+        if fast is not None:
+            lines = reading_order_lines(filter_lines_inside_crop(fast), crop.width)
+            raw = "\n".join(line["text"] for line in lines)
+            return dict(ocr_raw=raw, ocr_clean=clean_hindi_spacing(raw), ocr_lines=lines,
+                        ocr_confidence=sum(line["confidence"] for line in lines) / len(lines) if lines else None,
+                        method="tesseract")
     best_items = []
     best_score = -1.0
     best_method = "color"
@@ -208,12 +263,21 @@ def ocr_advertisement_crop(crop):
             items = _run_paddle_on_image(variant)
         except Exception:
             continue
+        # Variants may be enlarged. Restore original crop coordinates before
+        # comparing line spacing or returning evidence to the viewer.
+        for item in items:
+            item["bbox"] = [value * (crop.width / variant.width if i % 2 == 0 else crop.height / variant.height)
+                            for i, value in enumerate(item["bbox"])]
         items = filter_lines_inside_crop(items)
         score = score_ocr_result(items)
         if score > best_score:
             best_score = score
             best_items = items
             best_method = name
+        # Keep contrast retries for difficult crops only.
+        if len(items) >= 3 and all((i.get("confidence") or 0) >= .92
+                                   and not is_noise_line(i["text"]) for i in items):
+            break
     ordered = reading_order_lines(best_items, width=max(1, crop.width))
     raw_lines = [i["text"] for i in ordered if not is_noise_line(i["text"])]
     raw = "\n".join(raw_lines).strip()

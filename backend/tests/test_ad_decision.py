@@ -4,6 +4,25 @@ from app import ad_decision, intelligence
 
 
 class AdDecisionTest(unittest.TestCase):
+    def test_wide_dense_region_is_not_persisted_as_one_ad(self):
+        from app import intelligence
+
+        text = "\n".join([
+            "First headline and ordinary report details from local officials",
+            "The article continues with statements from residents and departments",
+            "Second headline reports a separate event in the same newspaper page",
+            "That story contains another paragraph and additional background details",
+        ])
+        finding = intelligence.Finding(
+            blocks=[0], category="advertisement", headline="merged", confidence=0.9
+        )
+        result = intelligence.enforce_advertisement_gate(
+            finding,
+            {"text": text, "bbox": [0, 0, 900, 300], "visual_signals": ["visual_panel"]},
+            page={"width": 1000, "height": 1500},
+        )
+        self.assertEqual(result.category, "regular_news")
+
     def test_editorial_with_phone_is_not_ad(self):
         text = (
             "NEW DELHI: The minister said the committee would meet tomorrow. "

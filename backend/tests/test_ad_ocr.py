@@ -42,6 +42,17 @@ class AdOcrTest(unittest.TestCase):
         self.assertNotIn("RNI", text)
         self.assertNotIn("Neighbor", text)
 
+    def test_fast_crop_keeps_line_evidence_without_loading_paddle(self):
+        from unittest.mock import patch
+        lines = [dict(text="Call 9876543210", confidence=.94, bbox=[4, 5, 100, 40])]
+        with patch.dict(ad_ocr.os.environ, AD_OCR_ENGINE="auto"), \
+             patch.object(ad_ocr, "_fast_crop", return_value=lines), \
+             patch.object(ad_ocr, "_run_paddle_on_image") as paddle:
+            result = ad_ocr.ocr_advertisement_crop(Image.new("RGB", (120, 60)))
+        paddle.assert_not_called()
+        self.assertEqual(result["ocr_lines"], lines)
+        self.assertEqual(result["ocr_clean"], "Call 9876543210")
+
     def test_ocr_advertisement_crop_uses_mocked_engine(self):
         from unittest.mock import patch
 
@@ -65,7 +76,8 @@ class AdOcrTest(unittest.TestCase):
                 "bbox": [10, 80, 140, 100],
             },
         ]
-        with patch.object(ad_ocr, "_run_paddle_on_image", return_value=fake_lines):
+        with patch.object(ad_ocr, "_fast_crop", return_value=None), \
+             patch.object(ad_ocr, "_run_paddle_on_image", return_value=fake_lines):
             result = ad_ocr.ocr_advertisement_crop(image)
         self.assertIn("सुराही मटके", result["ocr_raw"])
         self.assertIn("9876543210", result["ocr_clean"])

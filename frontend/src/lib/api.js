@@ -1,5 +1,7 @@
 export async function api(path, options = {}) {
-  const response = await fetch("/api/" + path, {
+  const statusRead = /^jobs\/[0-9a-f-]{36}$/i.test(path) && (!options.method || options.method === "GET");
+  const url = statusRead ? "/job-status/" + path.slice(5) : "/api/" + path;
+  const response = await fetch(url, {
     credentials: "same-origin", cache: "no-store", ...options
   });
   if (response.ok) return response.json();

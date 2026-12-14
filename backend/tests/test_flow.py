@@ -88,11 +88,11 @@ class PipelineTest(unittest.TestCase):
     def test_upload_review_export(self):
         data = pdf()
         intake = self.upload(data)
-        self.assertEqual(intake, self.upload(data))
+        self.assertNotEqual(intake["job_id"], self.upload(data)["job_id"])
         pid, jid = intake["newspaper_id"], intake["job_id"]
         calls = []
 
-        def fail_once(regions):
+        def fail_once(regions, page=None):
             calls.append(1)
             if len(calls) == 2:
                 raise ValueError("Test provider unavailable")
@@ -148,6 +148,11 @@ class PipelineTest(unittest.TestCase):
             "editorial": 0, "sponsored": 0,
         })
         self.assertEqual(len(ads), 1)
+        compact = self.req("GET", f"newspapers/{pid}/pages?compact=true").json()
+        self.assertNotIn("text", compact[0])
+        view = self.req("GET", f"pages/{compact[0]['id']}/viewer").json()
+        self.assertEqual([item["id"] for item in view["advertisements"]], [ads[0]["id"]])
+        self.assertNotIn("blocks", view)
         co = self.req("GET", "companies/" + ads[0]["company_id"]).json()
         second = self.req("POST", "companies", json={"name": "Parent Books"}).json()["id"]
         merge = self.req("POST", "companies/" + co["id"] + "/merge", json={"target_id": second}).json()
@@ -221,6 +226,79 @@ class PipelineTest(unittest.TestCase):
             403,
         )
 
+    def test_page_batch_ads_and_evidence(self):
+        intake = self.upload(pdf())
+        finding = Finding(blocks=[0], category="advertisement", headline="Order today",
+                          advertiser="Example Books", confidence=.92)
+        with patch("app.intelligence.classify", return_value=([finding], "local", "test", {})), \
+             patch("app.intelligence.enforce_advertisement_gate", return_value=finding), \
+             patch("app.ad_decision.looks_like_ocr_line_fragment", return_value=False):
+            process(intake["job_id"])
+        state = self.req("GET", "jobs/" + intake["job_id"]).json()
+        self.assertEqual(state["status"], "completed", state)
+        pid = intake["newspaper_id"]
+        for page in self.req("GET", f"newspapers/{pid}/pages").json():
+            sheet = self.req("GET", f"pages/{page['id']}/blocks").json()
+            ad = sheet["advertisements"][0]
+            self.assertTrue(ad["crop_id"])
+            self.assertEqual(ad["block_id"], sheet["blocks"][0]["id"])
+            self.assertEqual(sheet["blocks"][0]["kind"], "advertisement")
+
+    def test_parallel_page_tasks(self):
+        from app.worker import _page_task
+        from app.db import papers, assets, pages
+        intake = self.upload(pdf())
+        jid = intake["job_id"]
+        with patch("app.worker._page_count_limit", return_value=2), \
+             patch("app.worker._parallel_pages") as submit:
+            # Exercise the same transaction boundaries on SQLite's single writer.
+            def execute(job, paper, pending, source, workers):
+                self.assertEqual(workers, 2)
+                for page in reversed(pending):
+                    self.assertIsNone(_page_task(job, paper, page, source))
+                self.assertIsNone(_page_task(job, paper, pending[0], source))
+            submit.side_effect = execute
+            process(jid)
+            submit.assert_called_once()
+        state = self.req("GET", "jobs/" + jid).json()
+        self.assertEqual((state["status"], state["done"]), ("completed", 2), state)
+
+    def test_news_batch(self):
+        intake = self.upload(pdf())
+        finding = Finding(blocks=[0], category="regular_news", headline="Article", confidence=.75)
+        with patch("app.intelligence.classify", return_value=([finding], "local", "test", {})):
+            process(intake["job_id"])
+        pid = intake["newspaper_id"]
+        for page in self.req("GET", f"newspapers/{pid}/pages").json():
+            sheet = self.req("GET", f"pages/{page['id']}/blocks").json()
+            self.assertEqual(sheet["blocks"][0]["kind"], "regular_news")
+            self.assertEqual(sheet["articles"][0]["block_id"], sheet["blocks"][0]["id"])
+
+    def test_ten_identical_uploads_run_independently(self):
+        from app.worker import extract_page, analyze_page
+
+        data = pdf()
+        papers_seen, jobs_seen, pages_seen = set(), set(), set()
+        with patch("app.worker.extract_page", wraps=extract_page) as extract, \
+             patch("app.worker.analyze_page", wraps=analyze_page) as analyze, \
+             patch("app.intelligence.classify", return_value=([], "manual-review", "none", {})):
+            for _ in range(10):
+                result = self.upload(data)
+                pid, jid = result["newspaper_id"], result["job_id"]
+                papers_seen.add(pid)
+                jobs_seen.add(jid)
+                process(jid)
+                self.assertEqual(self.req("GET", "jobs/" + jid).json()["status"], "completed")
+                pages = self.req("GET", f"newspapers/{pid}/pages").json()
+                self.assertEqual(len(pages), 2)
+                for page, expected in zip(pages, ("Example Books", "city council")):
+                    pages_seen.add(page["id"])
+                    sheet = self.req("GET", f"pages/{page['id']}/blocks").json()
+                    self.assertIn(expected, sheet["blocks"][0]["text"])
+                    self.assertEqual(sheet["page"]["paper_id"], pid)
+            self.assertEqual((len(papers_seen), len(jobs_seen), len(pages_seen)), (10, 10, 20))
+            self.assertEqual((extract.call_count, analyze.call_count), (20, 20))
+
     def test_personal_upload_history(self):
         data = pdf()
         paper = self.upload(data)["newspaper_id"]
@@ -231,7 +309,7 @@ class PipelineTest(unittest.TestCase):
         for title in ("Morning edition", "Reading copy"):
             result = self.req("POST", "newspapers/upload", headers=other,
                               files={"file": ("paper.pdf", data)}, data={"name": title}).json()
-            self.assertEqual(result["newspaper_id"], paper)
+            self.assertNotEqual(result["newspaper_id"], paper)
         self.req("POST", "auth/logout", headers=other)
         other = self.login(email, self.oid)
         history = self.req("GET", "me/uploads", headers=other).json()["items"]
@@ -261,3 +339,16 @@ class PipelineTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NativeLayoutTest(unittest.TestCase):
+    def test_pdf_columns(self):
+        import pymupdf
+        from app.extract import regions
+        with pymupdf.open() as doc:
+            page = doc.new_page()
+            for x, label in [(20,"City Care Clinic"),(200,"Local news report"),(400,"Hospital notice")]:
+                page.insert_text((x,100), label)
+            items, method = regions(page, page.get_pixmap())
+            self.assertEqual(method, "native")
+            self.assertEqual(len(items), 3)

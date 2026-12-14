@@ -4,10 +4,10 @@ from datetime import date, datetime, timezone
 from uuid import UUID
 from typing import Literal
 from fastapi import BackgroundTasks, FastAPI, Depends, HTTPException, UploadFile, File, Form, Query, Request, Response
-from fastapi.responses import StreamingResponse, RedirectResponse
+from fastapi.responses import StreamingResponse, RedirectResponse, JSONResponse
 from pydantic import BaseModel, Field, ConfigDict
 from sqlalchemy import select, or_
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 import os
 import threading
 import time
@@ -47,6 +47,12 @@ from . import ingest, storage, security
 from .intelligence import Finding
 from .extract import save_finding
 
+def inline_processing():
+    # With the local dispatcher active, only it should claim queued work.
+    return (os.getenv("LOCAL_WORKER_ENABLED", "1") != "1"
+            and os.getenv("LOCAL_INLINE_PROCESSING", "0") == "1")
+
+
 def local_runner(stop_event=None):
     from .worker import dispatch, schedule
 
@@ -85,6 +91,16 @@ async def lifespan(_app):
 
 
 app = FastAPI(title="Newspaper Intelligence", version="1.0", lifespan=lifespan)
+
+
+@app.exception_handler(OperationalError)
+async def database_unavailable(_request: Request, _exc: OperationalError):
+    """Return an actionable response when the configured database is offline."""
+    return JSONResponse(
+        status_code=503,
+        content={"detail": "Database is temporarily unavailable. Check DATABASE_URL/DATABASE_HOSTADDR."},
+        headers={"Retry-After": "15"},
+    )
 
 
 class Input(BaseModel):
@@ -333,7 +349,7 @@ def upload(
                 data=data,
                 user_id=u["user_id"],
             )
-        if os.getenv("LOCAL_INLINE_PROCESSING", "0") == "1" and background_tasks:
+        if inline_processing() and background_tasks:
             from .worker import process
 
             background_tasks.add_task(process, result["job_id"])
@@ -363,7 +379,7 @@ def ingest_url(body: UrlIn, background_tasks: BackgroundTasks = None, u=Depends(
             source=src,
             user_id=u["user_id"],
         )
-    if os.getenv("LOCAL_INLINE_PROCESSING", "0") == "1" and background_tasks:
+    if inline_processing() and background_tasks:
         from .worker import process
 
         background_tasks.add_task(process, result["job_id"])
@@ -520,9 +536,13 @@ def newspaper(pid: UUID, u=Depends(auth)):
 
 
 @app.get("/api/newspapers/{pid}/pages")
-def get_pages(pid: UUID, u=Depends(auth)):
+def get_pages(pid: UUID, u=Depends(auth), compact: bool = False):
     with engine.connect() as c:
         scoped(c, papers, pid, u["org_id"])
+        if compact:
+            query = select(pages.c.id, pages.c.paper_id, pages.c.number, pages.c.image_id,
+                           pages.c.width, pages.c.height).where(pages.c.paper_id == str(pid)).order_by(pages.c.number)
+            return [dict(row) for row in c.execute(query).mappings()]
         return sorted(rows(c, pages, pages.c.paper_id == str(pid)), key=lambda p: p["number"])
 
 
@@ -531,7 +551,7 @@ def reprocess_newspaper(pid: UUID, background_tasks: BackgroundTasks = None, u=D
     with engine.begin() as c:
         paper = scoped(c, papers, pid, u["org_id"])
         result = ingest.reprocess(c, paper, u["user_id"])
-    if background_tasks:
+    if background_tasks and os.getenv("LOCAL_WORKER_ENABLED", "1") != "1":
         from .worker import process
 
         background_tasks.add_task(process, result["job_id"])
@@ -546,6 +566,16 @@ def ad_detection_status(u=Depends(auth)):
     status = ad_yolo.model_status()
     status["org_id"] = str(u["org_id"])
     return status
+
+
+@app.get("/api/pages/{pid}/viewer")
+def viewer_page(pid: UUID, u=Depends(auth)):
+    """Fetch one page's ads without joining every news item and review."""
+    with engine.connect() as c:
+        pg = scoped(c, pages, pid, u["org_id"])
+        columns = [col for col in ads.c if col.name not in {"ocr_lines", "ocr_raw"}]
+        query = select(*columns).where(ads.c.org_id == u["org_id"], ads.c.page_id == str(pid))
+        return {"page": pg, "advertisements": [dict(row) for row in c.execute(query).mappings()]}
 
 
 @app.get("/api/pages/{pid}/blocks")
@@ -590,7 +620,7 @@ def get_blocks(pid: UUID, u=Depends(auth)):
 def job(jid: UUID, u=Depends(auth)):
     with engine.connect() as c:
         record = scoped(c, jobs, jid, u["org_id"])
-        record["errors"] = rows(c, errors, errors.c.job_id == str(jid))
+        record["errors"] = rows(c, errors, errors.c.job_id == str(jid)) if record["status"] == "failed" else []
         return record
 
 
@@ -680,7 +710,7 @@ def retry(jid: UUID, background_tasks: BackgroundTasks = None, u=Depends(edit)):
         if state["status"] != "failed":
             raise HTTPException(409, "Only failed jobs can be retried")
         change(c, jobs, str(jid), status="queued", dispatch_lease=None)
-    if os.getenv("LOCAL_INLINE_PROCESSING", "0") == "1" and background_tasks:
+    if inline_processing() and background_tasks:
         from .worker import process
 
         background_tasks.add_task(process, str(jid))
@@ -1144,7 +1174,7 @@ def report(body: ReportIn, background_tasks: BackgroundTasks = None, u=Depends(e
             c, jobs, org_id=u["org_id"], export_id=eid, kind="export", status="queued", stage="export"
         )
         log(c, u, "report.request", eid)
-        if os.getenv("LOCAL_INLINE_PROCESSING", "0") == "1" and background_tasks:
+        if inline_processing() and background_tasks:
             from .worker import process
 
             background_tasks.add_task(process, jid)

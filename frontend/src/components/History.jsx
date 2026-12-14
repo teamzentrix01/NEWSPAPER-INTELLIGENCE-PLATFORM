@@ -160,14 +160,6 @@ export default function History() {
           job ? "jobs/" + job : "workspace/newspapers/" + paper.id + "/job",
         );
         if (!active) return;
-        if (state?.stage?.startsWith("duplicate:")) {
-          const original = await api("newspapers/" + state.stage.slice(10));
-          if (active) {
-            setJob(null);
-            setPaper(original);
-          }
-          return;
-        }
         const result = await api("newspapers/" + paper.id + "/categories");
         if (!active) return;
         setCounts(result);

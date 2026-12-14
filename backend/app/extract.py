@@ -1,11 +1,15 @@
 import re
 from io import BytesIO
 from threading import Lock
+from uuid import uuid4
+from collections import defaultdict
 from PIL import Image
 import pymupdf as fitz
 from langdetect import detect, DetectorFactory, LangDetectException
 import os
 from functools import lru_cache
+from pathlib import Path
+import logging
 from .db import (
     add,
     ads,
@@ -25,12 +29,21 @@ from .db import (
     rows,
     runs,
 )
-from . import ad_candidates, ad_decision, ad_intelligence, ad_ocr, intelligence, storage
+from . import (
+    ad_candidates,
+    ad_decision,
+    ad_intelligence,
+    ad_ocr,
+    article_segmenter,
+    intelligence,
+    storage,
+)
 from .performance import current, measure
 
 DetectorFactory.seed = 0
 _ocr_init_lock = Lock()
 _ocr_inference_lock = Lock()
+logger = logging.getLogger(__name__)
 
 
 # PDF text streams are sometimes decoded with a legacy font map instead of
@@ -97,18 +110,66 @@ def language(text):
         return "und"
 
 
-def regions(page, pix):
+def _layout_blocks(page, textpage=None):
     # Convert unrotated PDF text boxes into the displayed page coordinate system.
     native = []
-    for x0, y0, x1, y1, txt, *tail in page.get_text("blocks"):
-        if tail[-1] != 0 or not txt.strip():
-            continue
-        box = (fitz.Rect(x0, y0, x1, y1) * page.rotation_matrix) & page.rect
-        if not box.is_empty:
-            native.append((list(box), txt.strip(), None))
+    for block in page.get_text("dict", textpage=textpage, flags=fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES)["blocks"]:
+        groups = []
+        for line in block.get("lines", []):
+            text = repair_text("".join(span["text"] for span in line["spans"]))
+            rect = fitz.Rect(line["bbox"])
+            if not text or rect.is_empty:
+                continue
+            # PDF creators often put several columns on the same baseline
+            # in one block. Continue only a vertically adjacent column.
+            for group in reversed(groups):
+                last = group[-1][0]
+                overlap = min(last.x1, rect.x1) - max(last.x0, rect.x0)
+                if (overlap >= .45 * min(last.width, rect.width)
+                        and last.y0 + .35 * last.height <= rect.y0 <= last.y1 + .65 * last.height
+                        and rect.height <= 1.28 * last.height):
+                    group.append((rect, text))
+                    break
+            else:
+                groups.append([(rect, text)])
+        for group in groups:
+            box = fitz.Rect()
+            for rect, _ in group:
+                box |= rect
+            box = (box * page.rotation_matrix) & page.rect
+            if not box.is_empty:
+                native.append((list(box), "\n".join(t for _, t in group), None))
+    return native
+
+
+def _dense_ocr(page, source_length):
+    """Read dense legacy Hindi pages at print resolution on the CPU."""
+    tessdata = Path(os.getenv("OCR_TESSDATA_DIR") or Path(__file__).resolve().parents[1] / "data" / "tessdata")
+    if os.getenv("DENSE_OCR_ENGINE", "auto") == "paddle" or not all(
+        (tessdata / f"{lang}.traineddata").is_file() for lang in ("hin", "eng")
+    ):
+        return []
+    try:
+        with measure("dense_ocr_seconds"):
+            dpi = max(1, round(72 * int(os.getenv("DENSE_OCR_PX", "2800")) / max(page.rect.width, page.rect.height)))
+            tp = page.get_textpage_ocr(language="hin+eng", full=True, dpi=dpi, tessdata=str(tessdata))
+            items = _layout_blocks(page, tp)
+        text = "".join(t for _, t, _ in items)
+        if len(text) >= source_length * .45 and sum("\u0900" <= ch <= "\u097f" for ch in text) > len(text) * .35:
+            return items
+    except (RuntimeError, ValueError, OSError, AttributeError):
+        logger.warning("Dense OCR unavailable, using PaddleOCR", exc_info=True)
+    return []
+
+
+def regions(page, pix):
+    native = _layout_blocks(page)
     chars = "".join(t for _, t, _ in native)
     if usable_text(chars) and not any(corrupted_text(t) for _, t, _ in native):
         return native, "native"
+    # A second parser cannot fix a shared legacy glyph mapping.
+    if len(chars) > 1000 and sum(bool(corrupted_text(t)) for _, t, _ in native) >= 5:
+        return _dense_ocr(page, len(chars)) or ocr_regions(page, pix), "ocr"
     # Try a second native parser before paying the cost of OCR.
     import pdfplumber
 
@@ -117,6 +178,8 @@ def regions(page, pix):
         with pdfplumber.open(BytesIO(single.tobytes())) as alternate:
             p = alternate.pages[0]
             lines = p.extract_text_lines(return_chars=False)
+            for line in lines:
+                line["text"] = repair_text(line["text"])
             if usable_text("\n".join(line["text"] for line in lines)):
                 return [
                     (
@@ -206,6 +269,78 @@ def dedupe_regions(items):
 
 
 @lru_cache(maxsize=1)
+def get_yolo_model():
+    """Load the optional trained newspaper-layout model once per worker."""
+    model_path = os.getenv("YOLO_MODEL", "").strip()
+    if not model_path:
+        return None
+    from ultralytics import YOLO
+
+    model = YOLO(model_path)
+    logger.info("Loaded newspaper layout model: %s", model_path)
+    return model
+
+
+def yolo_block_regions(page, pix, items):
+    """Use individual YOLO boxes as boundaries and attach OCR text to them."""
+    model = get_yolo_model()
+    if model is None:
+        return items
+
+    import numpy as np
+
+    image = np.asarray(Image.open(BytesIO(pix.tobytes("png"))).convert("RGB"))
+    result = next(iter(model.predict(
+        source=image,
+        conf=float(os.getenv("YOLO_CONFIDENCE", "0.25")),
+        iou=float(os.getenv("YOLO_IOU", "0.45")),
+        verbose=False,
+    )), None)
+    if result is None or result.boxes is None or len(result.boxes) == 0:
+        logger.warning("YOLO returned no layout blocks; keeping OCR regions")
+        return items
+
+    names = getattr(result, "names", {}) or getattr(model, "names", {}) or {}
+    wanted = {v.strip().lower() for v in os.getenv("YOLO_CLASSES", "").split(",") if v.strip()}
+    sx, sy = page.rect.width / max(1, pix.width), page.rect.height / max(1, pix.height)
+    detected = []
+    for box, score, class_id in zip(
+        result.boxes.xyxy.cpu().tolist(),
+        result.boxes.conf.cpu().tolist(),
+        result.boxes.cls.cpu().tolist(),
+    ):
+        label = str(names.get(int(class_id), int(class_id)))
+        if wanted and label.lower() not in wanted:
+            continue
+        x0, y0, x1, y1 = box
+        rect = fitz.Rect(x0 * sx, y0 * sy, x1 * sx, y1 * sy) & page.rect
+        if rect.width >= 4 and rect.height >= 4:
+            detected.append((list(rect), [], float(score)))
+    if not detected:
+        return items
+
+    # Assign each text line to the smallest YOLO box containing its centre.
+    for item in items:
+        rect, text, confidence = item
+        cx, cy = (rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2
+        candidates = [
+            (index, (block[0][2] - block[0][0]) * (block[0][3] - block[0][1]))
+            for index, block in enumerate(detected)
+            if block[0][0] <= cx <= block[0][2] and block[0][1] <= cy <= block[0][3]
+        ]
+        if candidates:
+            detected[min(candidates, key=lambda value: value[1])[0]][1].append(item)
+
+    output = []
+    for rect, assigned, score in detected:
+        assigned.sort(key=lambda value: (value[0][1], value[0][0]))
+        text = "\n".join(value[1] for value in assigned if value[1].strip()).strip()
+        confidence = min([value[2] for value in assigned if value[2] is not None] + [score])
+        output.append((rect, text, confidence))
+    return sorted(output, key=lambda value: (value[0][1], value[0][0]))
+
+
+@lru_cache(maxsize=1)
 def get_paddle_ocr():
     from inspect import signature
     from paddleocr import PaddleOCR
@@ -216,6 +351,9 @@ def get_paddle_ocr():
         "use_doc_unwarping": False,
         "use_textline_orientation": False,
         "use_angle_cls": False,
+        "text_recognition_batch_size": int(os.getenv("OCR_BATCH_SIZE", "16")),
+        "text_det_limit_type": "max",
+        "text_det_limit_side_len": int(os.getenv("OCR_DET_MAX_PX", "2048")),
     }
     supported = signature(PaddleOCR).parameters
     return PaddleOCR(**{key: value for key, value in options.items() if key in supported})
@@ -267,7 +405,16 @@ def extract_page(c, paper, pg, page):
             continue
         data.append((list(region), "", None))
     with measure("reading_order_seconds"):
-        ordered = reading_order(data, page.rect.width)
+        ordered = yolo_block_regions(page, pix, data)
+        if not os.getenv("YOLO_MODEL", "").strip():
+            ordered = reading_order(ordered, page.rect.width)
+    # Split before insertion so siblings never overwrite one another.
+    meta = {"width": page.rect.width, "height": page.rect.height}
+    sources = [{"bbox": box, "text": text, "confidence": conf}
+               for box, text, conf in ordered]
+    ordered = [(part["bbox"], part["text"], part["confidence"])
+               for source in article_segmenter.split_blocks(sources, page=meta)
+               for part in ad_candidates.split_large_text_block(source, meta)]
     metrics = current()
     if metrics is not None:
         metrics["method"] = method
@@ -290,22 +437,73 @@ def extract_page(c, paper, pg, page):
         language=page_language,
         status="extracted",
     )
-    for i, (box, text, confidence) in enumerate(ordered):
-        add(
-            c,
-            blocks,
-            org_id=oid,
-            page_id=pg["id"],
-            kind="text" if text else "image",
-            bbox=box,
-            reading_order=i,
-            text=text,
-            language=page_language,
-            confidence=confidence,
-        )
+    records = [
+        dict(id=str(uuid4()), org_id=oid, page_id=pg["id"],
+             kind="text" if text else "image", bbox=box, reading_order=i,
+             text=text, language=page_language, confidence=confidence)
+        for i, (box, text, confidence) in enumerate(ordered)
+    ]
+    if records:
+        c.execute(blocks.insert(), records)
 
 
-def save_finding(c, paper, pg, rs, f, run, bbox_override=None, page_image=None):
+class PageBatch:
+    """One transaction per page, with dependent rows inserted in FK order."""
+
+    def __init__(self):
+        self.records = defaultdict(list)
+        self.kinds = defaultdict(list)
+        self.pending = {}
+        self.identities = []
+        self.crops = {}
+
+    def insert(self, c, table, **values):
+        key = str(uuid4())
+        row = dict(id=key, **values)
+        self.records[table].append(row)
+        self.pending[key] = row
+        return key
+
+    def update(self, c, table, key, **values):
+        self.pending[key].update(values)
+
+    def flush(self, c):
+        # Write independent rows before serializing company matching.
+        for table in (blocks, runs, articles, paragraphs, links):
+            if self.records[table]:
+                c.execute(table.insert(), self.records[table])
+        if self.crops:
+            ids = storage.put_crops(c, self.records[ads][0]["org_id"], self.crops)
+            for row in self.records[ads]:
+                row["crop_id"] = ids[row["crop_id"]]
+        if self.identities:
+            from .ingest import lock_org
+            oid = self.records[ads][0]["org_id"]
+            names = {name for name, _ in self.identities if name}
+            by_name = defaultdict(list)
+            if names:
+                lock_org(c, oid)
+                for company in rows(c, companies, companies.c.org_id == oid,
+                                    companies.c.status != "merged", companies.c.normalized_name.in_(names)):
+                    by_name[company["normalized_name"]].append(company)
+            for name, resolve in self.identities:
+                previous = len(self.records[companies])
+                resolve(by_name[name])
+                if len(self.records[companies]) > previous:
+                    by_name[name].append(self.records[companies][-1])
+        for table in (companies, ads, matches, contacts, evidence, reviews):
+            # Optional profile fields vary across rows. SQLAlchemy executemany
+            # uses the keys of the first row, so group identical shapes.
+            shapes = defaultdict(list)
+            for row in self.records[table]:
+                shapes[tuple(row)].append(row)
+            for group in shapes.values():
+                c.execute(table.insert(), group)
+        for kind, ids in self.kinds.items():
+            c.execute(blocks.update().where(blocks.c.id.in_(ids)).values(kind=kind))
+
+
+def save_finding(c, paper, pg, rs, f, run, bbox_override=None, page_image=None, page_batch=None):
     oid = pg["org_id"]
     rs = sorted(rs, key=lambda r: r.get("reading_order", 0))
     txt = "\n".join((r.get("text") or "") for r in rs)
@@ -314,14 +512,16 @@ def save_finding(c, paper, pg, rs, f, run, bbox_override=None, page_image=None):
         paper_id=paper["id"],
         page_id=pg["id"],
         headline=f.headline,
-        language=language(txt),
+        language=rs[0].get("language") or language(txt),
         confidence=f.confidence,
         status="needs_review" if f.confidence < 0.85 else "extracted",
     )
+    insert = page_batch.insert if page_batch else add
     if f.category == "advertisement":
         from .ingest import lock_org
 
-        lock_org(c, oid)
+        if not page_batch:
+            lock_org(c, oid)
         primary = rs[0] if rs else {}
         detection_source = primary.get("candidate_source") or (
             "yolo_ad"
@@ -363,9 +563,19 @@ def save_finding(c, paper, pg, rs, f, run, bbox_override=None, page_image=None):
         crop_bytes = out.getvalue()
         # Re-OCR the advertisement crop so page masthead / neighbor columns
         # are not copied from overlapping page-level text blocks.
-        with measure("ad_crop_ocr_seconds"):
-            ocr = ad_ocr.ocr_advertisement_crop(crop)
         scoped_fallback = ad_ocr.text_from_blocks_inside_bbox(rs, [x, y, right, bottom])
+        # Only use evidence from this upload and this exact crop.
+        if page_batch:
+            inside = ad_candidates.collect_text_for_box([x, y, right, bottom], page_batch.sources, min_overlap=.90)
+            if inside:
+                scoped_fallback = inside
+        native_text = usable_text(scoped_fallback) and (
+            pg.get("method") == "native" or (page_batch and pg.get("method") == "ocr"
+            and (primary.get("kind") == "text" or len(scoped_fallback.splitlines()) >= 2)))
+        if native_text and current() is not None:
+            current()["crop_ocr_avoided"] = current().get("crop_ocr_avoided", 0) + 1
+        with measure("ad_crop_ocr_seconds"):
+            ocr = ad_ocr.ocr_advertisement_crop(None if native_text else crop)
         # Imprint / RNI panels are mostly "noise" lines by design — keep block text.
         imprint_text = ""
         if any(r.get("candidate_source") == "imprint_box" for r in rs):
@@ -376,6 +586,8 @@ def save_finding(c, paper, pg, rs, f, run, bbox_override=None, page_image=None):
             or ad_ocr.clean_hindi_spacing(scoped_fallback)
             or imprint_text
         )
+        if pg.get("method") == "native" and scoped_fallback and primary.get("kind") == "text":
+            ocr_clean = scoped_fallback
         txt = ocr_clean or ocr_raw or scoped_fallback or imprint_text
         enriched = ad_intelligence.enrich_advertisement(
             txt, w, h, crop_image=crop, page=pg, finding=f
@@ -392,7 +604,12 @@ def save_finding(c, paper, pg, rs, f, run, bbox_override=None, page_image=None):
             language=language(txt),
             headline=(txt.splitlines()[0] if txt.strip() else f.headline)[:180],
         )
-        eid = add(
+        if page_batch:
+            crop_id = str(uuid4())
+            page_batch.crops[crop_id] = crop_bytes
+        else:
+            crop_id = storage.put(c, oid, crop_bytes, "image/png")
+        eid = insert(
             c,
             ads,
             **common,
@@ -434,117 +651,120 @@ def save_finding(c, paper, pg, rs, f, run, bbox_override=None, page_image=None):
             ),
             company_match_confidence=enriched["company_match_confidence"],
             detection_source=detection_source,
-            crop_id=storage.put(c, oid, crop_bytes, "image/png"),
+            crop_id=crop_id,
         )
         norm = enriched["client_name_normalized"] or " ".join(
             (advertiser or "").casefold().split()
         )
-        candidates = (
-            rows(
-                c,
-                companies,
-                companies.c.org_id == oid,
-                companies.c.status != "merged",
-                companies.c.normalized_name == norm,
-            )
-            if norm
-            else []
-        )
-        cid = None
-        for candidate in candidates:
-            known = {
-                (v["kind"], v["value"].casefold())
-                for v in rows(c, contacts, contacts.c.company_id == candidate["id"])
-                if v["kind"] in ("phone", "email", "website")
-            }
-            matched = sorted({v.kind for v in f.contacts if (v.kind, v.value.casefold()) in known})
-            add(
-                c,
-                matches,
-                org_id=oid,
-                ad_id=eid,
-                company_id=candidate["id"],
-                score=1 if matched else 0.5,
-                signals=["name", *matched],
-                status="candidate",
-            )
-        plausible = rows(c, matches, matches.c.ad_id == eid, matches.c.score == 1)
-        if len(plausible) == 1:
-            cid = plausible[0]["company_id"]
-            change(c, matches, plausible[0]["id"], status="linked")
-        elif norm and advertiser and enriched["company_match_confidence"] >= 0.62:
-            profile = {
-                v.kind: v.value for v in f.contacts if v.kind in ("website", "city", "state", "country")
-            }
-            cid = add(
-                c,
-                companies,
-                org_id=oid,
-                name=advertiser,
-                normalized_name=norm,
-                industry=f.industry or enriched["primary_category"],
-                status="extracted",
-                **profile
-            )
-        if cid:
-            change(
-                c,
-                ads,
-                eid,
-                company_id=cid,
-                company_match_confidence=max(
-                    enriched["company_match_confidence"], 0.85 if plausible else 0.7
-                ),
-            )
+        update = page_batch.update if page_batch else change
+
+        def resolve(candidates):
+            cid = None
+            plausible = []
+            for candidate in candidates:
+                known = {
+                    (v["kind"], v["value"].casefold())
+                    for v in rows(c, contacts, contacts.c.company_id == candidate["id"])
+                    if v["kind"] in ("phone", "email", "website")
+                } if f.contacts else set()
+                if page_batch and f.contacts:
+                    known.update((v["kind"], v["value"].casefold()) for v in page_batch.records[contacts]
+                                 if v["company_id"] == candidate["id"])
+                matched = sorted({v.kind for v in f.contacts if (v.kind, v.value.casefold()) in known})
+                match_id = insert(
+                    c,
+                    matches,
+                    org_id=oid,
+                    ad_id=eid,
+                    company_id=candidate["id"],
+                    score=1 if matched else 0.5,
+                    signals=["name", *matched],
+                    status="candidate",
+                )
+                if matched:
+                    plausible.append({"id": match_id, "company_id": candidate["id"]})
+            if len(plausible) == 1:
+                cid = plausible[0]["company_id"]
+                update(c, matches, plausible[0]["id"], status="linked")
+            elif norm and advertiser and enriched["company_match_confidence"] >= 0.62:
+                profile = {
+                    v.kind: v.value for v in f.contacts if v.kind in ("website", "city", "state", "country")
+                }
+                cid = insert(
+                    c,
+                    companies,
+                    org_id=oid,
+                    name=advertiser,
+                    normalized_name=norm,
+                    industry=f.industry or enriched["primary_category"],
+                    status="extracted",
+                    **profile
+                )
+            if cid:
+                update(
+                    c,
+                    ads,
+                    eid,
+                    company_id=cid,
+                    company_match_confidence=max(
+                        enriched["company_match_confidence"], 0.85 if plausible else 0.7
+                    ),
+                )
+            else:
+                insert(
+                    c,
+                    reviews,
+                    org_id=oid,
+                    entity_type="advertisement",
+                    entity_id=eid,
+                    reason="Confirm advertiser identity",
+                    status="needs_review",
+                )
+            if cid and advertiser:
+                for r in rs:
+                    if advertiser in r["text"]:
+                        insert(
+                            c,
+                            evidence,
+                            org_id=oid,
+                            entity_id=cid,
+                            field="name",
+                            quote=advertiser,
+                            block_id=r["id"],
+                            run_id=run,
+                        )
+            for v in f.contacts:
+                contact = insert(
+                    c,
+                    contacts,
+                    org_id=oid,
+                    company_id=cid,
+                    ad_id=eid,
+                    kind=v.kind,
+                    value=v.value,
+                    status="extracted",
+                )
+                for r in rs:
+                    if v.value in r["text"]:
+                        insert(
+                            c,
+                            evidence,
+                            org_id=oid,
+                            entity_id=contact,
+                            field=v.kind,
+                            quote=v.value,
+                            block_id=r["id"],
+                            run_id=run,
+                        )
+
+        if page_batch:
+            page_batch.identities.append((norm, resolve))
         else:
-            add(
-                c,
-                reviews,
-                org_id=oid,
-                entity_type="advertisement",
-                entity_id=eid,
-                reason="Confirm advertiser identity",
-                status="needs_review",
-            )
-        if cid and advertiser:
-            for r in rs:
-                if advertiser in r["text"]:
-                    add(
-                        c,
-                        evidence,
-                        org_id=oid,
-                        entity_id=cid,
-                        field="name",
-                        quote=advertiser,
-                        block_id=r["id"],
-                        run_id=run,
-                    )
-        for v in f.contacts:
-            contact = add(
-                c,
-                contacts,
-                org_id=oid,
-                company_id=cid,
-                ad_id=eid,
-                kind=v.kind,
-                value=v.value,
-                status="extracted",
-            )
-            for r in rs:
-                if v.value in r["text"]:
-                    add(
-                        c,
-                        evidence,
-                        org_id=oid,
-                        entity_id=contact,
-                        field=v.kind,
-                        quote=v.value,
-                        block_id=r["id"],
-                        run_id=run,
-                    )
+            resolve(rows(c, companies, companies.c.org_id == oid, companies.c.status != "merged",
+                         companies.c.normalized_name == norm) if norm else [])
         kind = "advertisement"
     else:
-        eid = add(
+        eid = insert(
             c,
             articles,
             **common,
@@ -556,12 +776,15 @@ def save_finding(c, paper, pg, rs, f, run, bbox_override=None, page_image=None):
             reason=f.reason
         )
         for i, r in enumerate(rs, 1):
-            para = add(c, paragraphs, org_id=oid, article_id=eid, number=i, text=r["text"])
-            add(c, links, org_id=oid, paragraph_id=para, block_id=r["id"])
+            para = insert(c, paragraphs, org_id=oid, article_id=eid, number=i, text=r["text"])
+            insert(c, links, org_id=oid, paragraph_id=para, block_id=r["id"])
         kind = "article"
     for r in rs:
-        change(c, blocks, r["id"], kind=f.category)
-        add(
+        if page_batch:
+            page_batch.kinds[f.category].append(r["id"])
+        else:
+            change(c, blocks, r["id"], kind=f.category)
+        insert(
             c,
             evidence,
             org_id=oid,
@@ -572,7 +795,7 @@ def save_finding(c, paper, pg, rs, f, run, bbox_override=None, page_image=None):
             run_id=run,
         )
     if common["status"] == "needs_review":
-        add(
+        insert(
             c,
             reviews,
             org_id=oid,
@@ -619,9 +842,20 @@ def analyze_page(c, paper, pg):
     # Prefer Institutional YOLO segment→classify when enabled; else heuristics.
     from . import ad_yolo
 
-    work_blocks = []
-    for block in ordered:
-        work_blocks.extend(ad_candidates.split_large_text_block(block, page_meta))
+    # Each region already owns its persisted source ID.
+    work_blocks = [dict(block) for block in ordered]
+    if metrics is not None:
+        metrics["article_segmentation_input_blocks"] = len(ordered)
+        metrics["article_segmentation_output_blocks"] = len(work_blocks)
+        metrics["article_segmentation_diagnostics"] = article_segmenter.validate_no_transitive_merge(
+            work_blocks
+        )
+    logger.info(
+        "Page %s article segmentation: %d source blocks -> %d regions",
+        pg.get("number"),
+        len(ordered),
+        len(work_blocks),
+    )
     visual = []
     yolo_used = False
     if page_image is not None and ad_yolo.is_enabled():
@@ -650,6 +884,8 @@ def analyze_page(c, paper, pg):
         with measure("visual_candidate_seconds"):
             heuristic = ad_candidates.generate_visual_candidates(page_image, work_blocks, page_meta)
         visual = ad_candidates.dedupe_candidates(list(visual) + list(heuristic))
+    if yolo_used:
+        visual = ad_candidates.isolate_panels(page_image, visual, work_blocks, page_meta)
     if metrics is not None:
         metrics["visual_candidates"] = len(visual)
         metrics["ad_detection_backend"] = "yolo" if yolo_used else "heuristic"
@@ -661,8 +897,9 @@ def analyze_page(c, paper, pg):
     covered = list(known_ad_boxes)
     for block in work_blocks:
         bbox = block.get("bbox")
-        # Skip text/image blocks already covered by a stronger visual candidate.
-        if bbox and any(
+        # Keep text available for independent news classification even when
+        # an overlapping visual proposal later fails the advertisement gate.
+        if bbox and not block.get("text") and any(
             ad_candidates._iou(bbox, cand["bbox"]) >= 0.45
             or ad_candidates._containment(bbox, cand["bbox"]) >= 0.6
             for cand in visual
@@ -670,6 +907,8 @@ def analyze_page(c, paper, pg):
             continue
         if page_image is not None and bbox:
             px = ad_candidates._page_to_px(bbox, page_meta, page_image)
+            if not block.get("text") and ad_candidates.panel_boxes(page_image, px) != [px]:
+                continue  # Never reintroduce the unsplit parent as an ad.
             score, signals = ad_candidates.visual_region_score(page_image, px)
         else:
             score, signals = 0.0, []
@@ -679,9 +918,12 @@ def analyze_page(c, paper, pg):
         item["reading_order"] = len(regions)
         regions.append(item)
 
+    page_batch = PageBatch()
+    page_batch.sources = work_blocks
     run = None
-    for start in range(0, max(1, len(regions)), 20):
-        batch = regions[start : start + 20]
+    batch_size = 20 if os.getenv("AI_BASE_URL") else 120
+    for start in range(0, max(1, len(regions)), batch_size):
+        batch = regions[start : start + batch_size]
         payload = [
             {
                 "text": b.get("text") or "",
@@ -721,7 +963,7 @@ def analyze_page(c, paper, pg):
             metrics["classification_batches"] = metrics.get("classification_batches", 0) + 1
             if provider == "cloud":
                 metrics["ai_classification_requests"] = metrics.get("ai_classification_requests", 0) + 1
-        run = add(
+        run = page_batch.insert(
             c,
             runs,
             org_id=pg["org_id"],
@@ -736,9 +978,9 @@ def analyze_page(c, paper, pg):
             if index in classified:
                 continue
             if b.get("id") and not (b.get("text") or "").strip() and b.get("visual_score", 0) < 0.28:
-                change(c, blocks, b["id"], kind="other")
+                page_batch.kinds["other"].append(b["id"])
             elif b.get("id"):
-                add(
+                page_batch.insert(
                     c,
                     reviews,
                     org_id=pg["org_id"],
@@ -765,17 +1007,15 @@ def analyze_page(c, paper, pg):
 
             if f.category != "advertisement":
                 if primary.get("id") and not region["text"].strip():
-                    change(c, blocks, primary["id"], kind="other")
+                    page_batch.kinds["other"].append(primary["id"])
                 elif primary.get("id") and f.category in ("regular_news", "important_news", "editorial"):
                     # Persist non-ad findings only for real content blocks.
-                    save_finding(c, paper, pg, [primary], f, run, page_image=page_image)
+                    save_finding(c, paper, pg, [primary], f, run, page_image=page_image, page_batch=page_batch)
                     if metrics is not None:
                         metrics["news_count"] += 1
                 continue
 
-            if any(ad_decision.boxes_nearly_duplicate(bbox, box) for box in covered):
-                if primary.get("id"):
-                    change(c, blocks, primary["id"], kind="advertisement")
+            if any(ad_decision.boxes_nearly_duplicate(bbox, box) or ad_candidates._containment(bbox, box) >= .85 for box in covered):
                 continue
 
             # Fragment gate: only for thin OCR lines without visual support.
@@ -798,7 +1038,7 @@ def analyze_page(c, paper, pg):
             # Persist a dedicated content block for visual-only ads so the viewer can highlight them.
             source_rows = region_rows
             if not primary.get("id"):
-                block_id = add(
+                block_id = page_batch.insert(
                     c,
                     blocks,
                     org_id=pg["org_id"],
@@ -817,8 +1057,7 @@ def analyze_page(c, paper, pg):
                         "reading_order": 1000 + len(covered),
                     }
                 ]
-            else:
-                change(c, blocks, primary["id"], kind="advertisement", bbox=bbox)
+
 
             ad_id = save_finding(
                 c,
@@ -829,6 +1068,7 @@ def analyze_page(c, paper, pg):
                 run,
                 bbox_override=bbox,
                 page_image=page_image,
+                page_batch=page_batch,
             )
             covered.append(bbox)
             if metrics is not None:
@@ -837,7 +1077,7 @@ def analyze_page(c, paper, pg):
             if f.confidence < 0.7 or "uncertain" in (f.reason or "").casefold() or "needs review" in (
                 f.reason or ""
             ).casefold():
-                add(
+                page_batch.insert(
                     c,
                     reviews,
                     org_id=pg["org_id"],
@@ -846,4 +1086,5 @@ def analyze_page(c, paper, pg):
                     reason="Uncertain advertisement candidate",
                     status="needs_review",
                 )
+    page_batch.flush(c)
     change(c, pages, pg["id"], status="completed")

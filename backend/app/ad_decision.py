@@ -310,6 +310,29 @@ def is_advertisement_candidate(text, *, bbox=None, page=None, kind=None, visual_
     }
 
 
+def looks_like_merged_editorial_region(text, bbox=None, page=None, visual_signals=None):
+    """Detect a wide prose region that likely swallowed adjacent articles.
+
+    This is a final safety gate, after candidate generation. It deliberately
+    does not reject YOLO-confirmed crops or compact paid notices; it targets
+    broad visual panels whose OCR contains several ordinary news lines.
+    """
+    body = (text or "").strip()
+    if not body or not bbox or not page or not page.get("width"):
+        return False
+    signals = set(visual_signals or [])
+    if "yolo_advertisement" in signals:
+        return False
+    words = [word for word in re.split(r"\s+", body) if word]
+    width_fraction = (float(bbox[2]) - float(bbox[0])) / max(1.0, float(page["width"]))
+    if width_fraction < 0.70 or len(words) < 30 or body.count("\n") < 3:
+        return False
+    # Explicit paid notices remain eligible for the normal classifier.
+    if re.search(r"\b(?:advertisement|classified|tender|auction|sale notice|public notice)\b", body, re.I):
+        return False
+    return True
+
+
 def boxes_nearly_duplicate(a, b, iou_threshold=0.7):
     if not a or not b or len(a) != 4 or len(b) != 4:
         return False

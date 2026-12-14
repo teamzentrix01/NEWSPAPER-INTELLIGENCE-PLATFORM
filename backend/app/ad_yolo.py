@@ -208,6 +208,58 @@ def _clip_box(x1, y1, x2, y2, width, height):
     return [x1, y1, x2, y2]
 
 
+def _split_wide_segment(image: Image.Image, box: list[int]) -> list[list[int]]:
+    """Split a YOLO segment at genuine white column gutters.
+
+    The layout model can return one segment around an ad, a news column, and
+    another ad. Classifying that union makes the entire union an ad. Only
+    split unusually wide segments and only at sustained low-ink vertical
+    gutters; ordinary ad boxes are returned unchanged.
+    """
+    x0, y0, x1, y1 = box
+    width = x1 - x0
+    height = y1 - y0
+    if width < image.width * 0.45 or width < 120 or height < 24:
+        return [box]
+
+    gray = image.convert("L").crop((x0, y0, x1, y1))
+    # Average a narrow vertical strip so a one-pixel border cannot create a cut.
+    strip = max(3, min(12, width // 80))
+    densities = []
+    for x in range(0, width):
+        left = max(0, x - strip // 2)
+        right = min(width, x + strip // 2 + 1)
+        pixels = gray.crop((left, 0, right, height)).resize((1, 1)).getpixel((0, 0))
+        densities.append(1.0 - float(pixels) / 255.0)
+
+    # A gutter must be low ink for at least 1.5% of the segment width and not
+    # be too close to an edge. Newspaper columns usually have 2-4% gutters.
+    threshold = 0.055
+    min_run = max(5, int(width * 0.015))
+    edge = max(12, int(width * 0.08))
+    cuts = []
+    start = None
+    for index, density in enumerate(densities + [1.0]):
+        if density <= threshold and start is None:
+            start = index
+        elif density > threshold and start is not None:
+            if index - start >= min_run:
+                cut = (start + index) // 2
+                if edge <= cut <= width - edge:
+                    cuts.append(cut)
+            start = None
+    if not cuts:
+        return [box]
+
+    points = [0] + cuts + [width]
+    parts = []
+    for left, right in zip(points, points[1:]):
+        if right - left < max(24, int(width * 0.12)):
+            continue
+        parts.append([x0 + left, y0, x0 + right, y1])
+    return parts or [box]
+
+
 def _is_advertisement_label(name: str) -> bool:
     value = (name or "").strip().lower()
     if value in ADVERTISEMENT_CLASS_NAMES:
@@ -292,35 +344,38 @@ def detect_advertisements(image: Image.Image, page: dict | None = None) -> list[
 
     ads = []
     for seg in segments:
-        x0, y0, x1, y1 = seg["bbox_px"]
-        crop = rgb.crop((x0, y0, x1, y1))
-        if crop.width < 8 or crop.height < 8:
-            continue
-        is_ad, cls_conf, label = _classify_crop(classifier, crop, device, cls_min)
-        if not is_ad:
-            continue
-        page_box = [x0 * sx, y0 * sy, x1 * sx, y1 * sy]
-        ads.append(
-            {
-                "bbox": page_box,
-                "bbox_px": [x0, y0, x1, y1],
-                "text": "",
-                "kind": "image",
-                "visual_score": max(0.72, min(0.98, cls_conf)),
-                "visual_signals": [
-                    "yolo_segmenter",
-                    "yolo_classifier",
-                    "yolo_advertisement",
-                    f"cls:{label}",
-                ],
-                "source_block_ids": [],
-                "candidate_source": "yolo_ad",
-                "segment_confidence": seg["segment_confidence"],
-                "classification_confidence": cls_conf,
-                "classification_label": label,
-                "detection_model": "institutional-yolo26-segment+cls",
-            }
-        )
+        segment_boxes = _split_wide_segment(rgb, seg["bbox_px"])
+        for segment_box in segment_boxes:
+            x0, y0, x1, y1 = segment_box
+            crop = rgb.crop((x0, y0, x1, y1))
+            if crop.width < 8 or crop.height < 8:
+                continue
+            is_ad, cls_conf, label = _classify_crop(classifier, crop, device, cls_min)
+            if not is_ad:
+                continue
+            page_box = [x0 * sx, y0 * sy, x1 * sx, y1 * sy]
+            ads.append(
+                {
+                    "bbox": page_box,
+                    "bbox_px": [x0, y0, x1, y1],
+                    "text": "",
+                    "kind": "image",
+                    "visual_score": max(0.72, min(0.98, cls_conf)),
+                    "visual_signals": [
+                        "yolo_segmenter",
+                        "yolo_classifier",
+                        "yolo_advertisement",
+                        *(["yolo_gutter_split"] if len(segment_boxes) > 1 else []),
+                        f"cls:{label}",
+                    ],
+                    "source_block_ids": [],
+                    "candidate_source": "yolo_ad",
+                    "segment_confidence": seg["segment_confidence"],
+                    "classification_confidence": cls_conf,
+                    "classification_label": label,
+                    "detection_model": "institutional-yolo26-segment+cls",
+                }
+            )
     return ads
 
 

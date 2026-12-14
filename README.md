@@ -51,7 +51,7 @@ Yahan “scan” ka matlab uploaded newspaper PDF ke pages ko parse aur OCR karn
 
 ```mermaid
 flowchart TD
-    A[Admin PDF upload] --> B[FastAPI validation and SHA-256 deduplication]
+    A[Admin PDF upload] --> B[FastAPI validation and fresh processing job]
     B --> C[PDF asset storage and queued database job]
     C --> D[Local background job runner]
     D --> E[PyMuPDF page read and render]
@@ -74,7 +74,7 @@ flowchart TD
 
 ### 1. Upload, validation aur queue
 
-Frontend PDF ko `POST /api/newspapers/upload` par bhejta hai. FastAPI PDF signature aur size check karta hai (`MAX_PDF_MB`, default 50 MB), phir SHA-256 hash banata hai. Ek hi organization mein same file dobara upload ho to duplicate newspaper/job create karne ke bajay pehle record ko reuse kiya jata hai. Nayi file ke liye `newspapers` aur `processing_jobs` records bante hain; job `queued` status se shuru hoti hai.
+Frontend PDF ko `POST /api/newspapers/upload` par bhejta hai. FastAPI PDF signature aur size check karta hai (`MAX_PDF_MB`, default 50 MB), phir har upload ke liye naya newspaper aur processing job banata hai. Same PDF ya direct URL dobara submit karne par bhi saare pages fresh extract aur analyze hote hain. SHA-256 se sirf identical file bytes storage mein share hote hain.
 
 File default local setup mein `backend/data/assets/` ke andar organization-scoped, content-addressed path par save hoti hai. Database mein file ki jagah asset reference, page metadata aur extracted entities store hote hain. Optional PostgreSQL aur S3-compatible storage backend configuration se use kiye ja sakte hain.
 

@@ -1,4 +1,3 @@
-import hashlib
 import http.client
 import ipaddress
 import os
@@ -7,7 +6,7 @@ import ssl
 from urllib.parse import urlsplit
 from urllib.robotparser import RobotFileParser
 from sqlalchemy import select
-from .db import add, audit, assets, change, jobs, one, org, papers
+from .db import add, jobs, org, papers
 from . import storage
 
 MAX_BYTES = int(os.getenv("MAX_PDF_MB", "50")) * 1024**2
@@ -104,31 +103,17 @@ def normalize_upload(data):
 
 
 def lock_org(c, oid):
-    c.execute(select(org.c.id).where(org.c.id == oid).with_for_update()).first()
+    # Serialize identity resolution without conflicting with the KEY SHARE
+    # locks taken by other pages when inserting organization-owned rows.
+    c.execute(select(org.c.id).where(org.c.id == oid).with_for_update(key_share=True)).first()
 
 
 def intake(c, oid, name, edition, date, data=None, source=None, user_id=None):
     lock_org(c, oid)
-    digest = asset = None
+    asset = None
     if data is not None:
         data, mime = normalize_upload(data)
-        digest = hashlib.sha256(data).hexdigest()
-        prior = one(c, papers, papers.c.org_id == oid, papers.c.file_hash == digest)
-        if prior and prior["status"] == "completed":
-            original = one(c, assets, assets.c.id == prior["asset_id"])
-            try:
-                storage.read(original)
-            except FileNotFoundError:
-                # Preserve the previous edition and its reviews. The new
-                # extraction becomes the canonical result for these bytes.
-                change(c, papers, prior["id"], file_hash=None)
-                prior = None
-        if prior:
-            if user_id:
-                add(c, audit, org_id=oid, user_id=user_id, action="paper.reupload",
-                    entity_id=prior["id"], after={"name": name})
-            job = one(c, jobs, jobs.c.paper_id == prior["id"])
-            return dict(newspaper_id=prior["id"], job_id=job["id"])
+        # Storage may share immutable bytes. Each submission owns its results.
         asset = storage.put(c, oid, data, mime)
     pid = add(
         c,
@@ -141,7 +126,7 @@ def intake(c, oid, name, edition, date, data=None, source=None, user_id=None):
         asset_id=asset,
         uploaded_by=user_id,
         source_type="url" if source else "upload",
-        file_hash=digest,
+        file_hash=None,
         source_id=source and source["id"],
         source_url=source and source["url"],
     )

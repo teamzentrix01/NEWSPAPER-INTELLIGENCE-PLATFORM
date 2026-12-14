@@ -1,6 +1,8 @@
 import os
+import multiprocessing
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from uuid import uuid4
 from datetime import datetime, timezone, timedelta
-import hashlib
 import time
 import pymupdf as fitz
 from sqlalchemy import select, func
@@ -35,15 +37,8 @@ def prepare(c, j):
     p = one(c, papers, papers.c.id == j["paper_id"])
     if not p["asset_id"]:
         data = ingest.fetch_url(p["source_url"])
-        digest = hashlib.sha256(data).hexdigest()
-        ingest.lock_org(c, p["org_id"])
-        prior = one(c, papers, papers.c.org_id == p["org_id"], papers.c.file_hash == digest)
-        if prior:
-            change(c, papers, p["id"], status="duplicate")
-            change(c, jobs, j["id"], stage="duplicate:" + prior["id"], status="completed")
-            return None, None
         aid = storage.put(c, p["org_id"], data, "application/pdf")
-        change(c, papers, p["id"], asset_id=aid, file_hash=digest)
+        change(c, papers, p["id"], asset_id=aid)
     else:
         data = storage.read(one(c, assets, assets.c.id == p["asset_id"]))
     with measure("pdf_open_seconds"):
@@ -55,21 +50,82 @@ def prepare(c, j):
     if metrics is not None:
         metrics["total_pages"] = doc.page_count
     if p["total_pages"] is None:
-        for n in range(1, doc.page_count + 1):
-            pid = add(c, pages, org_id=p["org_id"], paper_id=p["id"], number=n, status="queued")
-            for stage in ("extract", "analyze"):
-                add(
-                    c,
-                    steps,
-                    org_id=p["org_id"],
-                    job_id=j["id"],
-                    page_id=pid,
-                    stage=stage,
-                    status="queued",
-                )
+        page_rows = [dict(id=str(uuid4()), org_id=p["org_id"], paper_id=p["id"],
+                          number=n, status="queued") for n in range(1, doc.page_count+1)]
+        c.execute(pages.insert(), page_rows)
+        c.execute(steps.insert(), [
+            dict(id=str(uuid4()), org_id=p["org_id"], job_id=j["id"],
+                 page_id=row["id"], stage=stage, status="queued")
+            for row in page_rows for stage in ("extract", "analyze")
+        ])
     change(c, papers, p["id"], total_pages=doc.page_count, status="processing")
     change(c, jobs, j["id"], status="processing", stage="pages", total=doc.page_count)
     return p, doc
+
+
+def _page_count_limit():
+    # Separate processes keep PyMuPDF and native OCR state thread-confined.
+    # SQLite has one writer and the test runner uses single-process mocks.
+    if engine.dialect.name != "postgresql":
+        return 1
+    cpu = os.cpu_count() or 2
+    default = min(4, max(1, cpu // 2))
+    if os.getenv("YOLO_MODEL") or os.getenv("AD_YOLO_ENABLED") == "1":
+        default = 1
+    return min(cpu, max(1, int(os.getenv("PAGE_WORKERS", str(default)))))
+
+
+def _page_task(jid, paper, pg, source):
+    """Each child opens its own PDF and connections. Only lock this page's step."""
+    metrics = {"page_number": pg["number"], "started_at": time.time()}
+    token = attach(metrics)
+    stage = "extract"
+    try:
+        for stage in ("extract", "analyze"):
+            for attempt in range(3):
+                try:
+                    with engine.begin() as c:
+                        step = c.execute(select(steps).where(
+                            steps.c.job_id == jid, steps.c.page_id == pg["id"],
+                            steps.c.stage == stage).with_for_update()).mappings().one()
+                        if step["status"] == "completed":
+                            break
+                        if stage == "extract":
+                            with fitz.open(stream=storage.read(source), filetype="pdf") as pdf:
+                                extract_page(c, paper, pg, pdf[pg["number"] - 1])
+                        else:
+                            analyze_page(c, paper, one(c, pages, pages.c.id == pg["id"]))
+                        change(c, steps, step["id"], status="completed", attempts=step["attempts"]+1)
+                        if stage == "analyze":
+                            snapshot = dict(metrics)
+                            snapshot["elapsed_seconds"] = time.time() - snapshot.pop("started_at")
+                            snapshot["recorded_at"] = time.time()
+                            add(c, performance_metrics, org_id=paper["org_id"], job_id=jid,
+                                page_id=pg["id"], kind="page", data=snapshot)
+                            # Atomic increment at commit, never hold a job lock during OCR.
+                            c.execute(jobs.update().where(jobs.c.id == jid).values(
+                                done=jobs.c.done + 1, stage="parallel"))
+                    break
+                except OperationalError:
+                    if attempt == 2:
+                        raise
+                    time.sleep(1.5 * (attempt+1))
+        return None
+    except Exception as exc:
+        return pg["id"], stage, metrics, str(exc)[:400]
+    finally:
+        detach(token)
+
+
+def _parallel_pages(jid, paper, page_list, source, workers):
+    failure = None
+    with ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn")) as pool:
+        futures = [pool.submit(_page_task, jid, paper, pg, source) for pg in page_list]
+        for future in as_completed(futures):
+            result = future.result()
+            if result and not failure:
+                failure = result
+    return failure
 
 
 def process(jid):
@@ -108,6 +164,19 @@ def process(jid):
             # avoids repeated PDF/database setup for every four-page batch.
             batch_size = max(1, int(os.getenv("PAGES_PER_TASK", str(ingest.MAX_PAGES))))
             page_list = unfinished[:batch_size]
+            workers = min(len(page_list), _page_count_limit())
+            if workers > 1:
+                asset_id = paper["asset_id"] or one(c, papers, papers.c.id == paper["id"])["asset_id"]
+                source = dict(one(c, assets, assets.c.id == asset_id))
+                change(c, jobs, jid, stage="parallel")
+        if workers > 1:
+            doc.close()
+            doc = None
+            failure = _parallel_pages(jid, dict(paper), page_list, source, workers)
+            if failure:
+                active, stage, page_metrics, message = failure
+                raise RuntimeError(message)
+            page_list = []
         for pg in page_list:
             active = pg["id"]
             with engine.connect() as c:
