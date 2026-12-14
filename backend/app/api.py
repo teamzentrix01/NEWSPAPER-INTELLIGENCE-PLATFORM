@@ -609,6 +609,9 @@ def manual_extract(pid: UUID, body: ManualExtractIn, u=Depends(edit)):
             if x1 - x0 < 4 or y1 - y0 < 4 or x1 <= x0 or y1 <= y0:
                 raise HTTPException(422, "Each region must have a positive size")
             crop = image.crop((round(x0 * sx), round(y0 * sy), round(x1 * sx), round(y1 * sy)))
+            crop_stream = BytesIO()
+            crop.save(crop_stream, format="PNG")
+            crop_id = storage.put(c, u["org_id"], crop_stream.getvalue(), "image/png")
             # Manual selections get the Hindi Paddle recognizer first. The
             # normal page pipeline keeps its faster local OCR fallback.
             ocr = ad_ocr.ocr_advertisement_crop(crop, engine="paddle")
@@ -616,9 +619,32 @@ def manual_extract(pid: UUID, body: ManualExtractIn, u=Depends(edit)):
             enriched = ad_intelligence.enrich_advertisement(
                 text, x1 - x0, y1 - y0, crop_image=crop, page=page
             )
+            lines = sorted(ocr.get("ocr_lines", []), key=lambda line: (line["bbox"][1], line["bbox"][0]))
+            heights = sorted((line["bbox"][3] - line["bbox"][1]) for line in lines)
+            median_height = heights[len(heights) // 2] if heights else 1
+            elements = []
+            for element_index, line in enumerate(lines, 1):
+                line_height = line["bbox"][3] - line["bbox"][1]
+                text_value = line["text"].strip()
+                if not text_value:
+                    continue
+                if line_height >= median_height * 1.45 or (line["bbox"][1] < crop.height * .18 and len(text_value.split()) <= 16):
+                    element_type, size, weight = "headline", "large", "bold"
+                elif line_height >= median_height * 1.15 or len(text_value.split()) <= 14:
+                    element_type, size, weight = "subheading", "medium", "bold"
+                else:
+                    element_type, size, weight = "paragraph", "normal", "normal"
+                elements.append({
+                    "id": f"element-{element_index:02d}", "type": element_type,
+                    "text": text_value, "style": {"font_weight": weight, "font_size": size},
+                    "position": {"x": line["bbox"][0], "y": line["bbox"][1], "width": line["bbox"][2] - line["bbox"][0], "height": line["bbox"][3] - line["bbox"][1]},
+                    "reading_order": element_index,
+                })
             results.append({
                 "region_id": f"region-{index:02d}", "bbox": [x0, y0, x1, y1],
                 "text": text, "ocr_lines": ocr.get("ocr_lines", []),
+                "elements": elements, "images": [],
+                "crop_id": crop_id,
                 "ocr_confidence": ocr.get("ocr_confidence"), **enriched,
             })
         return {"page_id": str(pid), "results": results}

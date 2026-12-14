@@ -198,7 +198,11 @@ export default function Viewer({ initialPaper, initialPage }) {
       </div>
       {!!results.length && <section className="manualResults">
         {results.map((result) => <article className="card manualResult" key={result.region_id}>
-          <h2>{result.region_id}</h2><p className="viewerText" dir="auto">{result.text || "No readable text found."}</p>
+          <h2>{result.region_id}</h2>
+          {result.crop_id && <img className="manualCrop" src={"/api/assets/" + result.crop_id} alt={result.region_id + " source crop"} />}
+          {result.elements?.length ? <div className="richElements">{result.elements.map((element) =>
+            <div key={element.id} className={"richElement " + element.type} dir="auto">{element.text}</div>
+          )}</div> : <p className="viewerText" dir="auto">{result.text || "No readable text found."}</p>}
           <small>OCR confidence {result.ocr_confidence == null ? "—" : Math.round(result.ocr_confidence * 100) + "%"}</small>
         </article>)}
       </section>}

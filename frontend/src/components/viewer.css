@@ -23,8 +23,14 @@
 .regionChip { border:1px solid #93c5fd; border-radius:999px; background:#eff6ff; color:#1d4ed8; padding:4px 8px; font-size:12px; }
 .manualResults { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:12px; }
 .manualResult { padding:14px; }
+.manualCrop { display:block; width:100%; max-height:360px; object-fit:contain; margin:8px 0 12px; background:#f8fafc; }
 .manualResult h2 { font-weight:700; margin-bottom:8px; }
 .manualResult .viewerText { white-space:pre-wrap; line-height:1.6; }
+.richElements { display:grid; gap:10px; margin:8px 0 12px; }
+.richElement { white-space:pre-wrap; font-family:"Nirmala UI","Noto Sans Devanagari",Mangal,system-ui,sans-serif; }
+.richElement.headline { font-size:1.45rem; font-weight:800; line-height:1.35; }
+.richElement.subheading { font-size:1.1rem; font-weight:700; line-height:1.5; }
+.richElement.paragraph { font-size:1rem; line-height:1.75; }
 .resizeHandle { position:absolute; width:12px; height:12px; border:2px solid #fff; background:#4338ca; border-radius:50%; padding:0; z-index:3; }
 .resizeHandle.lt { left:-6px; top:-6px; cursor:nwse-resize; }
 .resizeHandle.rt { right:-6px; top:-6px; cursor:nesw-resize; }
