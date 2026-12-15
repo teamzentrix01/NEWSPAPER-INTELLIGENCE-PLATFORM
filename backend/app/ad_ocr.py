@@ -194,16 +194,214 @@ def score_ocr_result(items):
     return avg * 2 + min(20, dev) * 0.05 + len(items) * 0.1 - noise * 0.8
 
 
+def _embedded_crop(image, crop, data, language="eng+hin"):
+    """Use PyMuPDF's Tesseract without spawning a CLI or loading Paddle."""
+    import pymupdf as fitz
+
+    rgb = image.convert("RGB")
+    pix = fitz.Pixmap(fitz.csRGB, rgb.width, rgb.height, rgb.tobytes(), False)
+    try:
+        pdf = pix.pdfocr_tobytes(language=language, tessdata=str(data))
+        with fitz.open(stream=pdf, filetype="pdf") as doc:
+            page = doc[0]
+            sx, sy = crop.width / page.rect.width, crop.height / page.rect.height
+            items = []
+            for block in page.get_text("dict", flags=0)["blocks"]:
+                for line in block.get("lines", []):
+                    text = " ".join(" ".join(s["text"] for s in line["spans"]).split())
+                    if text:
+                        x, y, r, b = line["bbox"]
+                        # The searchable PDF has no word confidence scores.
+                        items.append(dict(text=text, confidence=None,
+                                          bbox=[x*sx, y*sy, r*sx, b*sy]))
+            return items
+    except (RuntimeError, ValueError, OSError, AttributeError, TypeError):
+        return None
+
+
+def colored_title(image):
+    """Read a saturated headline separately from adjacent logos and fine print."""
+    import numpy as np
+    data = Path(os.getenv("OCR_TESSDATA_DIR") or Path(__file__).resolve().parents[1] / "data" / "tessdata")
+    if not (data / "hin.traineddata").is_file():
+        return ""
+    header = image.crop((0, 0, image.width, image.height//3)).convert("RGB")
+    pixels = np.asarray(header, dtype=np.int16)
+    # Isolate red type on pale backgrounds. Ignore solid banner backgrounds.
+    ink = pixels[:,:,0] - pixels[:,:,1] > 120
+    density = ink.mean(axis=1)
+    edges = np.flatnonzero(np.diff(np.r_[False, density > .10, False]))
+    for top, bottom in zip(edges[::2], edges[1::2]):
+        height = int(bottom-top)
+        if height < 12 or density[top:bottom].mean() > .65:
+            continue
+        columns = np.flatnonzero(ink[top:bottom].mean(axis=0) > .03)
+        runs = np.split(columns, np.flatnonzero(np.diff(columns) > height)+1)
+        title = max(runs, key=len)
+        if title[-1]-title[0] < image.width*.45:
+            continue
+        pad = height//2
+        mask = ink[max(0, top-pad):bottom+pad, max(0, title[0]-pad):title[-1]+1+pad]
+        strip = Image.fromarray((~mask).astype("uint8")*255)
+        lines = _embedded_crop(strip, strip, data, "hin") or []
+        return " ".join(line["text"] for line in lines)
+    return ""
+
+
+def panel_text(crop):
+    """Recognize a complete embedded graphic before it is split into smaller panels."""
+    data = Path(os.getenv("OCR_TESSDATA_DIR") or Path(__file__).resolve().parents[1] / "data" / "tessdata")
+    if not all((data / f"{lang}.traineddata").is_file() for lang in ("hin", "eng")):
+        return ""
+    scale = min(3, 1500 / max(crop.size))
+    large = crop.resize(tuple(max(1, round(n*scale)) for n in crop.size), Image.Resampling.LANCZOS)
+    lines = _embedded_crop(large, crop, data, "hin+eng") or []
+    return clean_hindi_spacing("\n".join(r["text"] for r in lines))
+
+
+def refine_manual_ad(crop, lines):
+    """Recover small English type and reversed Hindi banners in selected ads."""
+    data = Path(os.getenv("OCR_TESSDATA_DIR") or Path(__file__).resolve().parents[1] / "data" / "tessdata")
+    if not (data / "eng.traineddata").is_file() or min(crop.size) < 40:
+        return lines
+    import cv2
+    import numpy as np
+
+    w, h = crop.size
+    def scan(box, language, zoom):
+        x, y, right, bottom = box
+        part = crop.crop(box)
+        scale = min(zoom, 2100 / max(part.size))
+        large = part.resize(tuple(max(1, round(n*scale)) for n in part.size), Image.Resampling.LANCZOS)
+        for row in _embedded_crop(large, part, data, language) or []:
+            a, b, c, d = row["bbox"]
+            row["bbox"] = [a+x, b+y, c+x, d+y]
+            yield row
+
+    refined = list(lines)
+    english = list(scan((0, 0, w, h), "eng", 4))
+    # Isolate small opening hours above the contact/footer area.
+    english.extend(scan((0, int(h*.57), w, round(h*.84)), "eng", 3))
+    for row in english:
+        value = row["text"]
+        if re.search(r"\d[:.]\d{2}\s*[AP]M", value, re.I):
+            row["text"] = re.sub(r"^.*?(?=(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\b)", "", value)
+        elif not re.search(r"\b(?:Dr\.|MBBS|DMRD|MD|MS|BDS|DNB|MDS|Consultant|Radiologist|Surgeon|Specialist|Physician|Professor|Director|Manager|Engineer|Advocate)\b", value, re.I):
+            continue
+        refined.append(row)
+
+    rgb = np.asarray(crop.convert("RGB"))
+    mask = (np.ptp(rgb, axis=2) > 45).astype("uint8")
+    bands = cv2.connectedComponentsWithStats(mask)[2][1:]
+    for x, y, width, height, area in sorted(bands, key=lambda r: -int(r[4]))[:6]:
+        x, y, width, height = map(int, (x, y, width, height))
+        if width < w*.28 or width < 2*height or area < width*height*.45:
+            continue
+        pad = 7 if width < w*.8 else 0
+        box = max(0,x-pad), max(0,y-pad), min(w,x+width+pad), min(h,y+height+pad)
+        for row in scan(box, "hin+eng", 3):
+            if len(DEVANAGARI.findall(row["text"])) < 5 or re.search(r"[०-९]", row["text"]):
+                continue
+            refined.append(row)
+    return refined
+
+
+def news_layout(crop, lines):
+    """Separate a Hindi headline from column text before reading across a photo."""
+    from statistics import median
+    from itertools import groupby
+
+    rows = sorted(lines, key=lambda row: (row["bbox"][1], row["bbox"][0]))
+    text = " ".join(row["text"] for row in rows)
+    if len(DEVANAGARI.findall(text)) < 100 or text.count("।") < 2:
+        return None
+    width, height = crop.size
+    typical = median(r["bbox"][3] - r["bbox"][1] for r in rows)
+    headings = []
+    for row in rows:
+        left, top, right, bottom = row["bbox"]
+        if top > height * .3 or bottom-top < typical * 1.32 or right-left < width * .42:
+            break
+        headings.append(row)
+    body = rows[len(headings):]
+    if not body:
+        return None
+    byline = ""
+    if headings and "/" in body[0]["text"] and len(body[0]["text"]) < 70 and len(body)>1:
+        credit = body.pop(0)
+        byline = credit["text"]
+    start = round(headings[-1]["bbox"][3])+2 if headings else 0
+    if byline:
+        start = round(credit["bbox"][3])
+    # Find continuous white gutters below the spanning title.
+    gray = crop.convert("L").crop((0, start, width, height)).point(lambda v: 255 if v > 185 else 0)
+    projection = gray.resize((width, 1), Image.Resampling.BOX)
+    cuts = [0]
+    for blank, xs in groupby(range(width), key=lambda x: projection.getpixel((x, 0)) >= 251):
+        if not blank:
+            continue
+        gap = list(xs)
+        mid = (gap[0] + gap[-1]) // 2
+        if len(gap) >= max(5, width*.012) and min(mid-cuts[-1], width-mid) > width*.18:
+            cuts.append(mid)
+    cuts.append(width)
+    data = Path(os.getenv("OCR_TESSDATA_DIR") or Path(__file__).resolve().parents[1] / "data" / "tessdata")
+    if len(cuts) > 2 and (data / "hin.traineddata").is_file():
+        columns = []
+        original_length = len(text)
+        scale = min(2.5, 2400 / max(crop.size))
+        scaled = crop.resize(tuple(round(n*scale) for n in crop.size), Image.Resampling.LANCZOS)
+        for left, right in zip(cuts, cuts[1:]):
+            part = crop.crop((left, start, right, height))
+            large = scaled.crop((round(left*scale), round(start*scale), round(right*scale), scaled.height))
+            found = _embedded_crop(large, part, data, language="hin")
+            if found is None:
+                return None
+            # Confirm word breaks on dense lines without substituting different words.
+            if scale == 2.5 and any(re.search(r"[\u0900-\u0963]{12,}", r["text"]) for r in found):
+                zoom = part.resize((part.width*3, part.height*3), Image.Resampling.LANCZOS)
+                alternate = _embedded_crop(zoom, part, data, language="hin") or []
+                text += " " + " ".join(r["text"] for r in alternate)
+            columns.extend(sorted(found, key=lambda r: (r["bbox"][1], r["bbox"][0])))
+        if sum(len(r["text"]) for r in columns) >= original_length*.55:
+            body = columns
+    parts = [r["text"].strip() for r in body if re.search(r"[\w\u0904-\u0939]", r["text"])]
+    if not byline and parts and "/" in parts[0] and len(parts[0]) < 70:
+        byline = parts.pop(0)
+    # Restore boundaries corroborated by another reading of this same crop.
+    words = set(re.findall(r"[\u0900-\u0963]+", text + " " + " ".join(parts)))
+    def split_word(match):
+        token = match.group()
+        for i in range(2, len(token)-1):
+            if (
+                (token[i:] in words and token[:i] in {"की", "को", "के", "ने", "से", "पर", "लिए"}) or
+                (token[:i] in words and token[i:] in words and token[:i]+" "+token[i:] in text)
+            ):
+                return token[:i]+" "+token[i:]
+        return token
+    content = re.sub(r"\s+([।,?!])", r"\1", " ".join(parts))
+    content = re.sub(r"[\u0900-\u0963]{4,}", split_word, content)
+    content = re.sub(r"([।,])(?=[\u0900-\u097f])", r"\1 ", content)
+    return {"headlines": [r["text"] for r in headings], "byline": byline,
+            "paragraphs": re.split(r"(?<=।) (?=उन्होंने |इसके अलावा |वहीं |इस दौरान )", content)}
+
+
 def _fast_crop(crop, psm=6):
     """Read a local Hindi/English crop and retain line-level TSV evidence."""
     binary = os.getenv("TESSERACT_CMD") or shutil.which("tesseract")
     if not binary and os.name == "nt":
         binary = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
     data = Path(os.getenv("OCR_TESSDATA_DIR") or Path(__file__).resolve().parents[1] / "data" / "tessdata")
-    if not binary or not all((data / f"{lang}.traineddata").is_file() for lang in ("hin", "eng")):
+    if not all((data / f"{lang}.traineddata").is_file() for lang in ("hin", "eng")):
+        return None
+    embedded = not binary or not shutil.which(binary)
+    if embedded and psm != 6:
+        # The embedded engine only supports automatic page segmentation.
         return None
     scale = max(1, min(2, 1300 / max(crop.size)))
     image = crop.resize(tuple(round(side * scale) for side in crop.size), Image.Resampling.LANCZOS)
+    if embedded:
+        return _embedded_crop(image, crop, data)
     buffer = BytesIO()
     image.save(buffer, format="PNG")
     try:
@@ -255,8 +453,9 @@ def ocr_advertisement_crop(crop, engine=None):
             fast = max(candidates, key=score_ocr_result)
             lines = reading_order_lines(filter_lines_inside_crop(fast), crop.width)
             raw = "\n".join(line["text"] for line in lines)
+            scores = [line["confidence"] for line in lines if line["confidence"] is not None]
             return dict(ocr_raw=raw, ocr_clean=clean_hindi_spacing(raw), ocr_lines=lines,
-                        ocr_confidence=sum(line["confidence"] for line in lines) / len(lines) if lines else None,
+                        ocr_confidence=sum(scores) / len(scores) if scores else None,
                         method="tesseract")
     best_items = []
     best_score = -1.0

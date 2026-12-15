@@ -18,6 +18,9 @@ dependencies = [
     "pdfplumber==0.11.9",
     "paddleocr>=3,<4",
     "paddlepaddle==3.2.0",
+    "rapidocr==3.10.1",
+    "onnxruntime==1.32.0",
+    "psutil>=5.9",
     "numpy>=1.24,<2.4",
     "Pillow>=9.1",
     "langdetect==1.0.9",
@@ -36,3 +39,6 @@ yolo = [
 
 [tool.setuptools.packages.find]
 include = ["app*"]
+
+[tool.setuptools.package-data]
+app = ["ad_topics.json"]

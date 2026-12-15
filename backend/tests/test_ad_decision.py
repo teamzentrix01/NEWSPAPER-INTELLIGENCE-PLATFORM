@@ -1,6 +1,46 @@
 import unittest
-
 from app import ad_decision, intelligence
+
+
+class PageLayoutTests(unittest.TestCase):
+    def test_photo_and_editorial_rejected_even_with_high_model_scores(self):
+        finding = intelligence.Finding(blocks=[0], category="advertisement",
+                                       headline="Model proposal", confidence=.99)
+        page = {"width": 1000, "height": 1500}
+        for text in ("", "रामपुर घाट पर उमड़ी भीड़", "संपादक 9988776655",
+                     "आजम खान की घर वापसी पर जताई खुशी, दी शुभकामनाएं",
+                     "अस्पताल के बाहर पुलिस ने बताया कि हेल्पलाइन 9000012345 है",
+                     "Call 9988776655", "RNI No. 12345 Hospital 9988776655",
+                     "The police team shared an image on WhatsApp",
+                     "Staff reporter: Hospital offer. Apply now. Call 9988776655"):
+            for signals in ([], ["color_panel", "page_layout"], ["yolo_advertisement"]):
+                region = dict(kind="image", text=text, bbox=[0, 0, 120, 170],
+                              visual_score=.99, visual_signals=signals)
+                self.assertNotEqual(intelligence.enforce_advertisement_gate(
+                    finding, region, page=page).category, "advertisement", (text, signals))
+
+    def test_paid_notice_and_ad_survive_the_final_check(self):
+        for text in ("आवश्यक सूचना\nमैंने अपना नाम सीमा से बदलकर रीमा रख लिया है। भविष्य में इसी नाम से जाना जाए।",
+                     "City Diagnostic Centre\nMBBS, DMRD\nSenior Consultant Radiologist\n9876543210",
+                     "Public Notice\nAuction of immovable property by the secured creditor."):
+            region = dict(kind="image", text=text, visual_score=.8, visual_signals=["page_layout"])
+            findings, *_ = intelligence.local_classify([region])
+            self.assertEqual(intelligence.enforce_advertisement_gate(
+                findings[0], region).category, "advertisement", text)
+
+    def test_color_photos_are_not_ads_without_commercial_evidence(self):
+        for text in ("", "Senior minister said the hospital will reopen",
+                     "रामपुर। उन्होंने कहा कि स्कूल में बैठक हुई।", "RNI No. 12345 Call 9988776655"):
+            result = ad_decision.is_advertisement_candidate(
+                text, kind="image", visual_score=.92, visual_signals=["page_layout", "color_panel"])
+            self.assertFalse(result["is_advertisement"], text)
+
+    def test_embedded_service_and_contact_are_an_ad(self):
+        result = ad_decision.is_advertisement_candidate(
+            "City Diagnostic Centre\nRadiologist\nCall 9876543210",
+            kind="image", visual_score=.8, visual_signals=["page_layout"])
+        self.assertTrue(result["is_advertisement"])
+
 
 
 class AdDecisionTest(unittest.TestCase):

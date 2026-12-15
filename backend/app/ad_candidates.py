@@ -193,6 +193,61 @@ def dedupe_candidates(candidates, iou_threshold=0.65):
     return kept
 
 
+def framed_panels(image, page):
+    """Find printed rectangular boundaries, including small boxed notices."""
+    try:
+        import cv2
+    except ImportError:
+        return
+    import numpy as np
+
+    gray = np.asarray(image.convert("L"))
+    ink = cv2.morphologyEx((gray < 170).astype("uint8"), cv2.MORPH_CLOSE,
+                           np.ones((3, 3), np.uint8))
+    contours = cv2.findContours(ink, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)[0]
+    boxes = []
+    for contour in contours:
+        x, y, w, h = cv2.boundingRect(contour)
+        if not .004 < w*h/gray.size < .55 or min(w, h) < 50:
+            continue
+        if cv2.contourArea(contour) < .94*w*h:
+            continue
+        boxes.append((x, y, x+w, y+h))
+    kept = []
+    for box in sorted(boxes, key=lambda b: (b[2]-b[0])*(b[3]-b[1]), reverse=True):
+        if any(_iou(box, prior) > .75 for prior in kept):
+            continue
+        kept.append(box)
+        yield _px_to_page(box, page, image)
+
+
+def scan_display_boxes(image, page):
+    """Recover large display artwork that the grid splits or rejects as too wide."""
+    import cv2
+    import numpy as np
+
+    gray = np.asarray(image.convert("L"))
+    seen = []
+    for threshold in (175, 235):
+        ink = (gray < threshold).astype("uint8")
+        for contour in cv2.findContours(ink, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)[0]:
+            x, y, w, h = cv2.boundingRect(contour)
+            if w < image.width * .35 or h < image.height * .10 or w*h < gray.size * .055:
+                continue
+            if cv2.contourArea(contour) < .93*w*h:
+                continue
+            # A full-width creative often prints dealers and contacts in the
+            # white margin underneath. Never extend ordinary inset panels.
+            cover = (w > image.width * .78 and h > image.height * .55
+                     and y+h > image.height * .78 and y < image.height * .25
+                     and ink[y:y+h, x:x+w].mean() > .75)
+            box = _px_to_page((x, y, x+w, image.height if cover else y+h), page, image)
+            if any(_iou(box, prior) > .85 for prior in seen):
+                continue
+            seen.append(box)
+            yield box, cover
+
+
 def generate_visual_candidates(image, blocks, page):
     """Propose advertisement regions with high recall from images + visual panels."""
     if not page.get("width") or not page.get("height") or image is None:

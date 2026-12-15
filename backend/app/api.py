@@ -6,7 +6,7 @@ from typing import Literal
 from fastapi import BackgroundTasks, FastAPI, Depends, HTTPException, UploadFile, File, Form, Query, Request, Response
 from fastapi.responses import StreamingResponse, RedirectResponse, JSONResponse
 from pydantic import BaseModel, Field, ConfigDict
-from sqlalchemy import select, or_
+from sqlalchemy import select, or_, func
 from sqlalchemy.exc import IntegrityError, OperationalError
 import os
 import threading
@@ -41,9 +41,10 @@ from .db import (
     rows,
     runs,
     sources,
+    steps,
     users,
 )
-from . import ingest, storage, security
+from . import ad_intelligence, ad_master, ingest, storage, security, topic_store
 from .intelligence import Finding
 from .extract import save_finding
 
@@ -356,7 +357,7 @@ def upload(
         if inline_processing() and background_tasks:
             from .worker import process
 
-            background_tasks.add_task(process, result["job_id"])
+            background_tasks.add_task(process, result["job_id"], interruptible=True)
         return result
     except ValueError as exc:
         raise HTTPException(422, str(exc))
@@ -386,7 +387,7 @@ def ingest_url(body: UrlIn, background_tasks: BackgroundTasks = None, u=Depends(
     if inline_processing() and background_tasks:
         from .worker import process
 
-        background_tasks.add_task(process, result["job_id"])
+        background_tasks.add_task(process, result["job_id"], interruptible=True)
     return result
 
 
@@ -420,6 +421,10 @@ def list_route(path, t):
         u=Depends(auth),
     ):
         stmt = select(t).where(t.c.org_id == u["org_id"])
+        if t is ads:
+            stmt = stmt.where(ads.c.status != "deleted")
+        elif t is reviews:
+            stmt = stmt.where(reviews.c.status != "superseded")
         for k, v in dict(
             paper_id=newspaper_id,
             page_id=page_id,
@@ -519,6 +524,7 @@ def list_route(path, t):
                     record["edition"] = paper.get("edition")
                     record["issue_date"] = paper.get("publication_date")
                     record["page_number"] = page.get("number")
+                    record["notice_label"] = ad_intelligence.notice_label(record["ad_type"])
             return records
 
 
@@ -533,6 +539,71 @@ for route, t in [
     list_route(route, t)
 
 
+@app.get("/api/ad-categories")
+def ad_categories(
+    q: str = Query("", max_length=150), limit: int = Query(10, ge=1, le=100),
+    offset: int = Query(0, ge=0), u=Depends(auth),
+):
+    with engine.connect() as c:
+        return topic_store.list_topics(c, u["org_id"], q, offset, limit)
+
+
+class TopicIn(Input):
+    topic: str
+    primary: str
+    ad_type: str
+    subcategories: dict[str, list[str]]
+
+
+def _topic_text(value, label):
+    text = " ".join(value.split())
+    if not text or len(text) > 120 or "\x00" in text or not any(ch.isalnum() for ch in text):
+        raise HTTPException(422, f"Enter a valid {label} of up to 120 characters.")
+    return text
+
+
+@app.post("/api/ad-categories", status_code=201)
+def create_ad_category(body: TopicIn, u=Depends(edit)):
+    if body.ad_type not in ad_intelligence.AD_TYPE_LABELS:
+        raise HTTPException(422, "Choose a valid ad type.")
+    if not 1 <= len(body.subcategories) <= 30:
+        raise HTTPException(422, "Add between 1 and 30 subcategories.")
+    groups, names, seen = {}, set(), set()
+    for raw_name, raw_keywords in body.subcategories.items():
+        name = _topic_text(raw_name, "subcategory")
+        name_key = topic_store.normalized(name)
+        if name_key in names:
+            raise HTTPException(422, "Use different names for each subcategory.")
+        names.add(name_key)
+        if not 1 <= len(raw_keywords) <= 100:
+            raise HTTPException(422, "Each subcategory needs 1 to 100 keywords.")
+        keywords = []
+        for raw in raw_keywords:
+            word = _topic_text(raw, "keyword")
+            key = ad_master.keyword_tokens(word)
+            if not key:
+                raise HTTPException(422, "Use Hindi or English keywords.")
+            if key in seen:
+                raise HTTPException(422, f"Keyword repeated in this topic: {word}")
+            seen.add(key)
+            keywords.append(word)
+        groups[name] = keywords
+    item = dict(topic=_topic_text(body.topic, "topic name"),
+                primary=_topic_text(body.primary, "primary category"),
+                ad_type=body.ad_type, subcategories=groups)
+    oid = u["org_id"]
+    values = topic_store.values(item, oid)
+    with engine.begin() as c:
+        ingest.lock_org(c, oid)
+        if c.scalar(select(topic_store.topics.c.id).where(
+            topic_store.scope(oid), topic_store.topics.c.name_key == values["name_key"]
+        )):
+            raise HTTPException(409, "This topic already exists. Choose a different name.")
+        key = add(c, topic_store.topics, **values)
+        log(c, u, "ad_topic.create", key, after=item)
+    return dict(id=key, custom=True, **item)
+
+
 @app.get("/api/newspapers/{pid}")
 def newspaper(pid: UUID, u=Depends(auth)):
     with engine.connect() as c:
@@ -544,9 +615,12 @@ def get_pages(pid: UUID, u=Depends(auth), compact: bool = False):
     with engine.connect() as c:
         scoped(c, papers, pid, u["org_id"])
         if compact:
+            counts = dict(c.execute(select(ads.c.page_id, func.count()).where(
+                ads.c.org_id == u["org_id"], ads.c.paper_id == str(pid), ads.c.status != "deleted"
+            ).group_by(ads.c.page_id)).all())
             query = select(pages.c.id, pages.c.paper_id, pages.c.number, pages.c.image_id,
                            pages.c.width, pages.c.height).where(pages.c.paper_id == str(pid)).order_by(pages.c.number)
-            return [dict(row) for row in c.execute(query).mappings()]
+            return [dict(row, ad_count=counts.get(row["id"], 0)) for row in c.execute(query).mappings()]
         return sorted(rows(c, pages, pages.c.paper_id == str(pid)), key=lambda p: p["number"])
 
 
@@ -558,7 +632,7 @@ def reprocess_newspaper(pid: UUID, background_tasks: BackgroundTasks = None, u=D
     if background_tasks and os.getenv("LOCAL_WORKER_ENABLED", "1") != "1":
         from .worker import process
 
-        background_tasks.add_task(process, result["job_id"])
+        background_tasks.add_task(process, result["job_id"], interruptible=True)
     return result
 
 
@@ -575,15 +649,26 @@ def ad_detection_status(u=Depends(auth)):
 @app.get("/api/pages/{pid}/viewer")
 def viewer_page(pid: UUID, u=Depends(auth)):
     """Fetch one page's ads without joining every news item and review."""
+    from .report import AD_HEADERS, ad_position, ad_row
+
     with engine.connect() as c:
         pg = scoped(c, pages, pid, u["org_id"])
+        paper = scoped(c, papers, pg["paper_id"], u["org_id"])
         columns = [col for col in ads.c if col.name not in {"ocr_lines", "ocr_raw"}]
         query = select(*columns).where(
             ads.c.org_id == u["org_id"],
             ads.c.page_id == str(pid),
             ads.c.status != "deleted",
         )
-        return {"page": pg, "advertisements": [dict(row) for row in c.execute(query).mappings()]}
+        records = sorted((dict(row) for row in c.execute(query).mappings()), key=ad_position)
+        if records:
+            offset = c.scalar(select(func.count()).select_from(ads.join(
+                pages, pages.c.id == ads.c.page_id
+            )).where(ads.c.paper_id == pg["paper_id"], ads.c.org_id == u["org_id"],
+                     ads.c.status != "deleted", pages.c.number < pg["number"]))
+            for serial, ad in enumerate(records, offset+1):
+                ad["register"] = ad_row(serial, paper, pg, ad, color=ad.get("color_mode"))
+        return {"page": pg, "advertisements": records, "columns": AD_HEADERS.split("|")}
 
 
 @app.post("/api/pages/{pid}/manual-extract")
@@ -597,7 +682,9 @@ def manual_extract(pid: UUID, body: ManualExtractIn, u=Depends(edit)):
         page = scoped(c, pages, pid, u["org_id"])
         if not page.get("image_id") or not page.get("width") or not page.get("height"):
             raise HTTPException(422, "This page has no rendered image yet")
-        image = Image.open(BytesIO(storage.read(one(c, assets, assets.c.id == page["image_id"]))))
+        asset = one(c, assets, assets.c.id == page["image_id"])
+        catalog = topic_store.catalog(c, u["org_id"])
+    with ad_master.using_topics(catalog), Image.open(BytesIO(storage.read(asset))) as image:
         sx, sy = image.width / page["width"], image.height / page["height"]
         results = []
         for index, raw in enumerate(body.regions, 1):
@@ -609,12 +696,14 @@ def manual_extract(pid: UUID, body: ManualExtractIn, u=Depends(edit)):
             if x1 - x0 < 4 or y1 - y0 < 4 or x1 <= x0 or y1 <= y0:
                 raise HTTPException(422, "Each region must have a positive size")
             crop = image.crop((round(x0 * sx), round(y0 * sy), round(x1 * sx), round(y1 * sy)))
-            crop_stream = BytesIO()
-            crop.save(crop_stream, format="PNG")
-            crop_id = storage.put(c, u["org_id"], crop_stream.getvalue(), "image/png")
-            # Manual selections get the Hindi Paddle recognizer first. The
-            # normal page pipeline keeps its faster local OCR fallback.
-            ocr = ad_ocr.ocr_advertisement_crop(crop, engine="paddle")
+            if not crop.width or not crop.height:
+                raise HTTPException(422, "Select a larger region")
+            # Use the fast local recognizer when available, outside a DB transaction.
+            ocr = ad_ocr.ocr_advertisement_crop(crop)
+            article = ad_ocr.news_layout(crop, ocr.get("ocr_lines", []))
+            if article is None:
+                ocr["ocr_lines"] = ad_ocr.refine_manual_ad(crop, ocr.get("ocr_lines", []))
+                ocr["ocr_clean"] = ad_ocr.clean_hindi_spacing("\n".join(r["text"] for r in ocr["ocr_lines"]))
             text = ocr.get("ocr_clean") or ocr.get("ocr_raw") or ""
             enriched = ad_intelligence.enrich_advertisement(
                 text, x1 - x0, y1 - y0, crop_image=crop, page=page
@@ -640,8 +729,13 @@ def manual_extract(pid: UUID, body: ManualExtractIn, u=Depends(edit)):
                     "position": {"x": line["bbox"][0], "y": line["bbox"][1], "width": line["bbox"][2] - line["bbox"][0], "height": line["bbox"][3] - line["bbox"][1]},
                     "reading_order": element_index,
                 })
+            crop_stream = BytesIO()
+            crop.save(crop_stream, format="PNG")
+            with engine.begin() as c:
+                crop_id = storage.put(c, u["org_id"], crop_stream.getvalue(), "image/png")
             results.append({
                 "region_id": f"region-{index:02d}", "bbox": [x0, y0, x1, y1],
+                "article": article,
                 "text": text, "ocr_lines": ocr.get("ocr_lines", []),
                 "elements": elements, "images": [],
                 "crop_id": crop_id,
@@ -658,7 +752,7 @@ def get_blocks(pid: UUID, u=Depends(auth)):
             select(ads, evidence.c.block_id, companies.c.industry.label("industry"))
             .join(evidence, evidence.c.entity_id == ads.c.id)
             .outerjoin(companies, companies.c.id == ads.c.company_id)
-            .where(ads.c.page_id == str(pid), ads.c.org_id == u["org_id"])
+            .where(ads.c.page_id == str(pid), ads.c.org_id == u["org_id"], ads.c.status != "deleted")
             .distinct()
         ).mappings().all()
         page_articles = c.execute(
@@ -691,7 +785,18 @@ def get_blocks(pid: UUID, u=Depends(auth)):
 @app.get("/api/jobs/{jid}")
 def job(jid: UUID, u=Depends(auth)):
     with engine.connect() as c:
-        record = scoped(c, jobs, jid, u["org_id"])
+        # Include committed OCR progress in the existing poll, even while the
+        # first page is still being classified. Keep "done" for finished pages.
+        extracted = select(func.count()).select_from(steps).where(
+            steps.c.job_id == jobs.c.id, steps.c.stage == "extract",
+            steps.c.status == "completed",
+        ).scalar_subquery()
+        row = c.execute(select(jobs, extracted.label("extracted")).where(
+            jobs.c.id == str(jid), jobs.c.org_id == u["org_id"]
+        )).mappings().first()
+        if row is None:
+            raise HTTPException(404, "Record not found")
+        record = dict(row)
         record["errors"] = rows(c, errors, errors.c.job_id == str(jid)) if record["status"] == "failed" else []
         return record
 
@@ -768,7 +873,7 @@ def events(jid: UUID, u=Depends(auth)):
             if msg != previous:
                 yield "data: " + msg + "\n\n"
                 previous = msg
-            if state["status"] in ("completed", "failed"):
+            if state["status"] in ("completed", "failed", "cancelled"):
                 break
             await asyncio.sleep(1)
 
@@ -785,7 +890,7 @@ def retry(jid: UUID, background_tasks: BackgroundTasks = None, u=Depends(edit)):
     if inline_processing() and background_tasks:
         from .worker import process
 
-        background_tasks.add_task(process, str(jid))
+        background_tasks.add_task(process, str(jid), interruptible=True)
     return {"job_id": str(jid)}
 
 
@@ -847,6 +952,7 @@ def advertisement_detail(aid: UUID, u=Depends(auth)):
 
         return {
             **rec,
+            "notice_label": ad_intelligence.notice_label(rec["ad_type"]),
             "publication": paper.get("name"),
             "edition": paper.get("edition"),
             "issue_date": paper.get("publication_date"),
@@ -866,7 +972,10 @@ def update_advertisement(aid: UUID, body: AdEdit, u=Depends(edit)):
     if not values:
         raise HTTPException(422, "No changes supplied")
     with engine.begin() as c:
+        ingest.lock_org(c, u["org_id"])
         rec = scoped(c, ads, aid, u["org_id"])
+        if rec["status"] == "deleted":
+            raise HTTPException(409, "Detection has been replaced. Refresh the page.")
         if "company_id" in values:
             scoped(c, companies, values["company_id"], u["org_id"])
             values["company_id"] = str(values["company_id"])
@@ -916,6 +1025,42 @@ def update_advertisement(aid: UUID, body: AdEdit, u=Depends(edit)):
         return scoped(c, ads, aid, u["org_id"])
 
 
+class DeleteAds(Input):
+    ids: list[UUID] = Field(min_length=1)
+
+
+@app.post("/api/advertisements/bulk-delete")
+def delete_ads(body: DeleteAds, u=Depends(edit)):
+    ids = sorted({str(key) for key in body.ids})
+    oid = u["org_id"]
+    with engine.begin() as c:
+        for offset in range(0, len(ids), 500):
+            batch = ids[offset:offset + 500]
+            scope = (ads.c.org_id == oid) & ads.c.id.in_(batch)
+            found = c.scalars(select(ads.c.id).where(scope).order_by(ads.c.id).with_for_update()).all()
+            if len(found) != len(batch):
+                raise HTTPException(409, "Advertisement list changed. Refresh and try again.")
+            for table in (contacts, matches):
+                c.execute(table.delete().where(table.c.ad_id.in_(batch)))
+            c.execute(reviews.delete().where(reviews.c.org_id == oid,
+                      reviews.c.entity_type == "advertisement", reviews.c.entity_id.in_(batch)))
+            linked = set(c.scalars(evidence.delete().where(
+                evidence.c.org_id == oid, evidence.c.entity_id.in_(batch)
+            ).returning(evidence.c.block_id)))
+            # Keep blocks still used by another ad or a news paragraph.
+            block_ids = sorted(linked)
+            for start in range(0, len(block_ids), 500):
+                c.execute(blocks.delete().where(
+                    blocks.c.org_id == oid, blocks.c.id.in_(block_ids[start:start+500]),
+                    blocks.c.kind == "advertisement",
+                    ~select(evidence.c.id).where(evidence.c.block_id == blocks.c.id).exists(),
+                    ~select(links.c.id).where(links.c.block_id == blocks.c.id).exists(),
+                ))
+            c.execute(ads.delete().where(scope))
+            log(c, u, "advertisement.bulk_delete", batch[0], before={"ids": batch})
+    return {"deleted": len(ids)}
+
+
 @app.delete("/api/advertisements/{aid}")
 def delete_advertisement(aid: UUID, u=Depends(edit)):
     """Remove a false-positive ad and its generated evidence from the page."""
@@ -941,7 +1086,8 @@ def create_manual_advertisement(body: ManualAdIn, u=Depends(edit)):
     from io import BytesIO
     from PIL import Image
 
-    with engine.begin() as c:
+    with engine.begin() as c, ad_master.using_topics(topic_store.catalog(c, u["org_id"])):
+        ingest.lock_org(c, u["org_id"])
         page = scoped(c, pages, body.page_id, u["org_id"])
         paper = scoped(c, papers, page["paper_id"], u["org_id"])
         box = [float(v) for v in body.bbox]
@@ -962,7 +1108,7 @@ def create_manual_advertisement(body: ManualAdIn, u=Depends(edit)):
             return {"status": "editorial", "block_id": block_id}
 
         # Avoid duplicates on the same page.
-        for existing in rows(c, ads, ads.c.page_id == str(body.page_id)):
+        for existing in rows(c, ads, ads.c.page_id == str(body.page_id), ads.c.status != "deleted"):
             from .ad_decision import boxes_nearly_duplicate
 
             if existing.get("bbox") and boxes_nearly_duplicate(box, existing["bbox"]):
@@ -1042,7 +1188,7 @@ def create_manual_advertisement(body: ManualAdIn, u=Depends(edit)):
 def company(cid: UUID, u=Depends(auth)):
     with engine.connect() as c:
         co = scoped(c, companies, cid, u["org_id"])
-        co["advertisements"] = rows(c, ads, ads.c.company_id == str(cid))
+        co["advertisements"] = rows(c, ads, ads.c.company_id == str(cid), ads.c.status != "deleted")
         co["contacts"] = rows(c, contacts, contacts.c.company_id == str(cid))
         co["aliases"] = rows(c, aliases, aliases.c.company_id == str(cid))
         return co
@@ -1163,7 +1309,7 @@ def review(rid: UUID, body: ReviewEdit, u=Depends(edit)):
     with engine.begin() as c:
         ingest.lock_org(c, u["org_id"])
         r = scoped(c, reviews, rid, u["org_id"])
-        if r["status"] == "verified":
+        if r["status"] in {"verified", "superseded"}:
             raise HTTPException(409, "Task already resolved")
         table = {"article": articles, "advertisement": ads, "block": blocks, "page": pages}[
             r["entity_type"]
@@ -1226,7 +1372,8 @@ def review(rid: UUID, body: ReviewEdit, u=Depends(edit)):
                 schema_version="1",
                 raw=body.finding.model_dump(),
             )
-            record_id = save_finding(c, paper, pg, [source], body.finding, run)
+            with ad_master.using_topics(topic_store.catalog(c, u["org_id"])):
+                record_id = save_finding(c, paper, pg, [source], body.finding, run)
             log(
                 c,
                 u,

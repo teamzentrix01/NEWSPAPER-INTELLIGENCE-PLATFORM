@@ -55,6 +55,11 @@ AD_HEADERS = (
 )
 
 
+def ad_position(ad):
+    box = ad.get("bbox") or [0, 0]
+    return (box[1], box[0], ad["id"])
+
+
 def ad_row(serial, paper, page, ad, company=None, color=""):
     width_cm = ad.get("width_cm")
     height_cm = ad.get("height_cm")
@@ -70,7 +75,7 @@ def ad_row(serial, paper, page, ad, company=None, color=""):
         ad.get("advertiser")
         or (company["name"] if company else None)
         or ad.get("advertiser_raw")
-        or ""
+        or "Needs review"
     )
     primary = ad.get("primary_category") or (
         company["industry"] if company and company.get("industry") else ""
@@ -86,8 +91,8 @@ def ad_row(serial, paper, page, ad, company=None, color=""):
     return [
         serial,
         paper.get("name") or "",
-        paper.get("edition") or "",
-        day.strftime("%d-%b-%Y") if hasattr(day, "strftime") else (day or ""),
+        paper.get("edition") or "Needs review",
+        day.strftime("%d-%b-%Y") if hasattr(day, "strftime") else (day or "Needs review"),
         page.get("number") if page else "",
         size,
         height_cm if height_cm is not None else "",
@@ -156,7 +161,7 @@ def workbook(c, export):
     paper_ids = [p["id"] for p in selected_papers]
     pgs_all = rows_for_ids(c, pages, pages.c.paper_id, paper_ids)
     articles_all = rows_for_ids(c, articles, articles.c.paper_id, paper_ids)
-    ads_all = rows_for_ids(c, ads, ads.c.paper_id, paper_ids)
+    ads_all = rows_for_ids(c, ads, ads.c.paper_id, paper_ids, ads.c.status != "deleted")
     page_ids = [pg["id"] for pg in pgs_all]
     article_ids = [a["id"] for a in articles_all]
     ad_ids = [a["id"] for a in ads_all]
@@ -223,11 +228,7 @@ def workbook(c, export):
             art = [a for a in aa if a["page_id"] == pg["id"]]
             adv = sorted(
                 [a for a in ad if a["page_id"] == pg["id"]],
-                key=lambda row: (
-                    -(row.get("area") or 0),
-                    row.get("advertiser") or "",
-                    row["id"],
-                ),
+                key=ad_position,
             )
             append(
                 analysis,

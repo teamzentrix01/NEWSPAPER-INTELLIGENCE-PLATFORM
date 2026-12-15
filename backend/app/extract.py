@@ -1,9 +1,11 @@
 import re
+import hashlib
 from io import BytesIO
 from threading import Lock
 from uuid import uuid4
 from collections import defaultdict
 from PIL import Image
+from sqlalchemy import select
 import pymupdf as fitz
 from langdetect import detect, DetectorFactory, LangDetectException
 import os
@@ -24,6 +26,8 @@ from .db import (
     matches,
     one,
     pages,
+    papers,
+    performance_metrics,
     paragraphs,
     reviews,
     rows,
@@ -33,10 +37,13 @@ from . import (
     ad_candidates,
     ad_decision,
     ad_intelligence,
+    ad_master,
     ad_ocr,
     article_segmenter,
     intelligence,
+    scan_ocr,
     storage,
+    topic_store,
 )
 from .performance import current, measure
 
@@ -167,6 +174,9 @@ def regions(page, pix):
     chars = "".join(t for _, t, _ in native)
     if usable_text(chars) and not any(corrupted_text(t) for _, t, _ in native):
         return native, "native"
+    # A single scanned sheet has no glyphs for pdfplumber to recover.
+    if not native and page.get_images() and scan_ocr.enabled():
+        return ocr_regions(page, pix, fast=True), "ocr"
     # A second parser cannot fix a shared legacy glyph mapping.
     if len(chars) > 1000 and sum(bool(corrupted_text(t)) for _, t, _ in native) >= 5:
         return _dense_ocr(page, len(chars)) or ocr_regions(page, pix), "ocr"
@@ -197,7 +207,7 @@ def regions(page, pix):
     return ocr_regions(page, pix), "ocr"
 
 
-def ocr_regions(page, pix):
+def ocr_regions(page, pix, *, fast=False):
     import numpy as np
 
     # PyMuPDF renders RGB when alpha=False. Feed those pixels directly to
@@ -207,6 +217,23 @@ def ocr_regions(page, pix):
     image = np.frombuffer(rgb.samples_mv, dtype=np.uint8).reshape(
         (rgb.height, rgb.width, rgb.n)
     )
+    metrics = current()
+    if fast:
+        try:
+            with measure("ocr_model_init_seconds"):
+                reader = scan_ocr.reader()
+            with measure("ocr_inference_seconds"), _ocr_inference_lock:
+                result = reader(image)
+            if result.txts and result.boxes is not None and len(result.boxes) == len(result.txts) == len(result.scores):
+                if metrics is not None:
+                    metrics["ocr_engine"] = "rapidocr-ppocrv5"
+                return _display_regions(page, rgb, result.boxes, result.txts, result.scores)
+        except Exception:
+            logger.warning("Local scan OCR unavailable, falling back to PaddleOCR", exc_info=True)
+        if metrics is not None:
+            metrics.pop("scan_profile", None)
+    if metrics is not None:
+        metrics["ocr_engine"] = "paddle"
     with measure("ocr_model_init_seconds"):
         engine = get_paddle_ocr()
     if hasattr(engine, "predict"):
@@ -230,6 +257,10 @@ def ocr_regions(page, pix):
         texts = [line[1][0] for line in lines]
         scores = [line[1][1] for line in lines]
 
+    return _display_regions(page, rgb, boxes, texts, scores)
+
+
+def _display_regions(page, rgb, boxes, texts, scores):
     items = []
     sx, sy = page.rect.width / rgb.width, page.rect.height / rgb.height
     for polygon, text, confidence in zip(boxes, texts, scores):
@@ -356,7 +387,13 @@ def get_paddle_ocr():
         "text_det_limit_side_len": int(os.getenv("OCR_DET_MAX_PX", "2048")),
     }
     supported = signature(PaddleOCR).parameters
-    return PaddleOCR(**{key: value for key, value in options.items() if key in supported})
+    kwargs = {key: value for key, value in options.items() if key in supported}
+    # PaddleOCR 3 exposes these common options via **kwargs. The default of
+    # ten threads per child oversubscribes laptop CPUs even with OMP_NUM_THREADS.
+    if "text_recognition_batch_size" in supported:
+        kwargs["cpu_threads"] = max(1, int(os.getenv("OCR_CPU_THREADS", "2")))
+        kwargs["mkldnn_cache_capacity"] = 4
+    return PaddleOCR(**kwargs)
 
 
 def reading_order(items, width):
@@ -388,14 +425,49 @@ def reading_order(items, width):
     return arrange(items)
 
 
-def extract_page(c, paper, pg, page):
+def _scan_source(c, paper, pg, page, png):
+    """Reuse only source lines for identical scans, never findings or edits."""
+    if os.getenv("YOLO_MODEL") or os.getenv("OCR_REUSE", "1") != "1" or page.get_text().strip():
+        return None
+    metrics = current()
+    if metrics is None:
+        return None
+    profile = ["scan-v1", os.getenv("PADDLEOCR_LANG", "hi"), os.getenv("OCR_DET_MAX_PX", "2048"),
+               os.getenv("OCR_BATCH_SIZE"), "rapidocr-ppocrv5" if scan_ocr.enabled() else "paddle"]
+    metrics["scan_profile"] = profile
     oid = paper["org_id"]
-    # Keep renders/OCR bounded; very large scans otherwise make Tesseract
-    # spend most of the job time without improving block classification.
-    render_max = int(os.getenv("RENDER_MAX_PX", "2600"))
-    scale = min(2.0, render_max / max(page.rect.width, page.rect.height))
-    with measure("render_seconds"):
-        pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
+    digest = hashlib.sha256(png).hexdigest()
+    prior = c.execute(
+        select(pages.c.id, pages.c.text, performance_metrics.c.data)
+        .join(assets, pages.c.image_id == assets.c.id)
+        .join(papers, pages.c.paper_id == papers.c.id)
+        .join(performance_metrics, performance_metrics.c.page_id == pages.c.id)
+        .where(assets.c.object_key == f"{oid}/{digest[:2]}/{digest}",
+               pages.c.org_id == oid, papers.c.uploaded_by == paper.get("uploaded_by"),
+               pages.c.id != pg["id"], pages.c.status == "completed", pages.c.method == "ocr",
+               pages.c.width == page.rect.width, pages.c.height == page.rect.height,
+               pages.c.rotation == page.rotation, performance_metrics.c.kind == "page")
+        .order_by(performance_metrics.c.created_at.desc()).limit(1)
+    ).first()
+    if not prior or not prior.text or prior.data.get("scan_profile") != profile:
+        return None
+    count = prior.data.get("block_count", 0)
+    # Synthetic ad crops use reading orders starting at 1000.
+    if not 0 < count <= 1000 or prior.data.get("failed"):
+        return None
+    source = c.execute(
+        select(blocks.c.bbox, blocks.c.text, blocks.c.confidence)
+        .where(blocks.c.page_id == prior.id, blocks.c.reading_order < count)
+        .order_by(blocks.c.reading_order)
+    ).all()
+    if len(source) != count or "\n".join(row.text or "" for row in source) != prior.text:
+        return None
+    metrics["ocr_reused"] = True
+    metrics["ocr_engine"] = profile[-1]
+    return source
+
+
+def _page_regions(page, pix):
     data, method = regions(page, pix)
     for info in page.get_image_info():
         region = (fitz.Rect(info["bbox"]) * page.rotation_matrix) & page.rect
@@ -408,20 +480,36 @@ def extract_page(c, paper, pg, page):
         ordered = yolo_block_regions(page, pix, data)
         if not os.getenv("YOLO_MODEL", "").strip():
             ordered = reading_order(ordered, page.rect.width)
-    # Split before insertion so siblings never overwrite one another.
     meta = {"width": page.rect.width, "height": page.rect.height}
     sources = [{"bbox": box, "text": text, "confidence": conf}
                for box, text, conf in ordered]
     ordered = [(part["bbox"], part["text"], part["confidence"])
                for source in article_segmenter.split_blocks(sources, page=meta)
                for part in ad_candidates.split_large_text_block(source, meta)]
+    return ordered, method
+
+
+def extract_page(c, paper, pg, page):
+    oid = paper["org_id"]
+    # Keep renders/OCR bounded; very large scans otherwise make Tesseract
+    # spend most of the job time without improving block classification.
+    render_max = int(os.getenv("RENDER_MAX_PX", "2600"))
+    scale = min(2.0, render_max / max(page.rect.width, page.rect.height))
+    with measure("render_seconds"):
+        pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
+    png = pix.tobytes("png")
+    ordered = _scan_source(c, paper, pg, page, png)
+    if ordered is None:
+        ordered, method = _page_regions(page, pix)
+    else:
+        method = "ocr"
     metrics = current()
     if metrics is not None:
         metrics["method"] = method
         metrics["block_count"] = len(ordered)
     txt = "\n".join(t for _, t, _ in ordered)
     page_language = language(txt)
-    image = storage.put(c, oid, pix.tobytes("png"), "image/png")
+    image = storage.put(c, oid, png, "image/png")
     change(
         c,
         pages,
@@ -542,7 +630,7 @@ def save_finding(c, paper, pg, rs, f, run, bbox_override=None, page_image=None, 
             BytesIO(storage.read(one(c, assets, assets.c.id == pg["image_id"])))
         )
         # Keep crops tight to the advertisement panel, not surrounding columns.
-        refined = ad_candidates.refine_bbox_to_content(
+        refined = bbox_override if primary.get("panel_text") else ad_candidates.refine_bbox_to_content(
             img,
             {"width": pg["width"], "height": pg["height"]},
             [x, y, right, bottom],
@@ -565,11 +653,13 @@ def save_finding(c, paper, pg, rs, f, run, bbox_override=None, page_image=None, 
         # are not copied from overlapping page-level text blocks.
         scoped_fallback = ad_ocr.text_from_blocks_inside_bbox(rs, [x, y, right, bottom])
         # Only use evidence from this upload and this exact crop.
-        if page_batch:
+        if primary.get("panel_text"):
+            scoped_fallback = primary["text"]
+        elif page_batch:
             inside = ad_candidates.collect_text_for_box([x, y, right, bottom], page_batch.sources, min_overlap=.90)
             if inside:
                 scoped_fallback = inside
-        native_text = usable_text(scoped_fallback) and (
+        native_text = primary.get("panel_text") or usable_text(scoped_fallback) and (
             pg.get("method") == "native" or (page_batch and pg.get("method") == "ocr"
             and (primary.get("kind") == "text" or len(scoped_fallback.splitlines()) >= 2)))
         if native_text and current() is not None:
@@ -808,7 +898,8 @@ def save_finding(c, paper, pg, rs, f, run, bbox_override=None, page_image=None, 
 
 
 def _existing_ad_boxes(c, page_id):
-    return [row["bbox"] for row in rows(c, ads, ads.c.page_id == page_id) if row.get("bbox")]
+    return [row["bbox"] for row in rows(c, ads, ads.c.page_id == page_id,
+                                       ads.c.status != "deleted") if row.get("bbox")]
 
 
 def _synthetic_block(candidate, reading_order):
@@ -822,18 +913,131 @@ def _synthetic_block(candidate, reading_order):
         "visual_score": candidate.get("visual_score", 0),
         "visual_signals": candidate.get("visual_signals") or [],
         "candidate_source": candidate.get("candidate_source"),
+        "panel_text": candidate.get("panel_text", False),
     }
 
 
+def _original_title(c, paper, pg, box):
+    if not paper.get("asset_id"):
+        return ""
+    asset = one(c, assets, assets.c.id == paper["asset_id"])
+    try:
+        with fitz.open(stream=storage.read(asset), filetype="pdf") as pdf:
+            page = pdf[pg["number"]-1]
+            for info in page.get_image_info(xrefs=True):
+                rect = (fitz.Rect(info["bbox"]) * page.rotation_matrix) & page.rect
+                if not info["xref"] or ad_candidates._iou(box, list(rect)) < .98:
+                    continue
+                if info["width"] * info["height"] > 16000000:
+                    continue
+                with Image.open(BytesIO(pdf.extract_image(info["xref"])["image"])) as original:
+                    return ad_ocr.colored_title(original)
+    except (OSError, RuntimeError, ValueError):
+        logger.warning("Could not read original ad title", exc_info=True)
+    return ""
+
+
+def _panel_ads(c, paper, pg, image, blocks_on_page, meta):
+    """Prefer PDF image boundaries and printed frames over overlapping grid crops."""
+    images = [b["bbox"] for b in blocks_on_page if b["kind"] == "image" and b.get("bbox")]
+    proposals = [(box, "visual_image") for box in images]
+    if pg.get("method") == "ocr" and any(b.get("confidence") is not None for b in blocks_on_page):
+        # Newspaper reading order follows columns. Display typography instead
+        # puts the number, percent sign and offer on adjacent visual lines.
+        lines = sorted((b for b in blocks_on_page if b.get("text") and b.get("bbox")),
+                       key=lambda b: (b["bbox"][1], b["bbox"][0]))
+        def display_copy(box):
+            text = ad_candidates.collect_text_for_box(box, lines)
+            # Superscript % signs can sort before the large digits, including
+            # inside a merged OCR block. Only repair explicit discount copy.
+            return re.sub(r"(?im)^%[ \t]*\n(\d{1,3})(?=\s*(?:तक|छूट|off\b))", r"\1%", text)
+
+        for box, cover in ad_candidates.scan_display_boxes(image, meta):
+            text = display_copy(box)
+            if not ad_decision.OFFER.search(text) or not ad_master.match(text):
+                continue
+            if not cover and not ad_decision.DIRECT_CONTACT.search(text):
+                # Include a flush dealer strip only if it supplies the missing
+                # contact details. Never take the next column or article.
+                bottom = box[3] + min(.022 * meta["height"], .18 * (box[3] - box[1]))
+                footer = [b for b in lines if box[3] <= b["bbox"][3] <= bottom
+                          and box[0] <= b["bbox"][0] and b["bbox"][2] <= box[2]]
+                if footer and ad_decision.DIRECT_CONTACT.search("\n".join(b["text"] for b in footer)):
+                    box = [*box[:3], max(b["bbox"][3] for b in footer)]
+                    text = display_copy(box)
+            if not ad_decision.DIRECT_CONTACT.search(text):
+                continue
+            signals = ["printed_frame", "display_offer"]
+            if not ad_decision.commercial_evidence(text, visual_score=.8, visual_signals=signals):
+                continue
+            if cover:
+                # Keep faint contact lines even when the paper threshold
+                # trims them off the bottom of the artwork.
+                bottom = max((b["bbox"][3] for b in blocks_on_page if b.get("bbox")
+                              and b.get("text") and ad_candidates._containment(b["bbox"], box) >= .85),
+                             default=0)
+                box = list(ad_candidates.refine_bbox_to_content(image, meta, box))
+                box[3] = min(meta["height"], max(box[3], bottom))
+            images.append(box)
+            yield dict(bbox=box, text=text, kind="image", visual_score=.8, visual_signals=signals,
+                       candidate_source="printed_frame", panel_text=True)
+    for box in ad_candidates.framed_panels(image, meta):
+        if not any(ad_candidates._iou(box, other) > .75 for other in images):
+            proposals.append((box, "printed_frame"))
+    for box, source in proposals:
+        area = (box[2]-box[0]) * (box[3]-box[1])
+        if not .004 <= area / (meta["width"] * meta["height"]) <= .85:
+            continue
+        if source == "printed_frame":
+            inside = ad_candidates.collect_text_for_box(box, blocks_on_page)
+            if len(inside) > 450 and not ad_decision.commercial_evidence(inside):
+                continue
+        sx, sy = image.width/meta["width"], image.height/meta["height"]
+        bounds = [round(v*s) for v, s in zip(box, (sx, sy, sx, sy))]
+        crop = image.crop(bounds)
+        # Ordinary news photographs rarely contain substantial white paper.
+        sample = crop.resize((64, 64)).convert("L")
+        if sum(sample.histogram()[225:]) < 64*64*.12:
+            continue
+        with measure("ad_crop_ocr_seconds"):
+            text = ad_ocr.panel_text(crop)
+        if not ad_decision.commercial_evidence(text, visual_score=.8, visual_signals=[source]):
+            continue
+        if source == "visual_image" and ad_intelligence.extract_client_name(text)[1] < .8:
+            title = _original_title(c, paper, pg, box)
+            if title and ad_intelligence.extract_client_name(title)[1] >= .8:
+                text = title + "\n" + text
+        yield dict(bbox=box, text=text, kind="image", visual_score=.8,
+                   visual_signals=[source], candidate_source=source, panel_text=True)
+
+
 def analyze_page(c, paper, pg):
+    batch = prepare_page(c, paper, pg, _existing_ad_boxes(c, pg["id"]))
+    batch.flush(c)
+    change(c, pages, pg["id"], status="completed")
+
+
+def prepare_page(c, paper, pg, known_ad_boxes, *, ads_only=False):
+    """Build the page batch without writes. Rechecks use the stored source regions."""
+    with ad_master.using_topics(topic_store.catalog(c, pg["org_id"])):
+        return _prepare_page(c, paper, pg, known_ad_boxes, ads_only=ads_only)
+
+
+def _prepare_page(c, paper, pg, known_ad_boxes, *, ads_only):
     metrics = current()
     if metrics is not None:
+        metrics["ad_detection_policy"] = "master-topics-v1"
         metrics["advertisement_count"] = 0
         metrics["news_count"] = 0
         metrics["visual_candidates"] = 0
     ordered = sorted(rows(c, blocks, blocks.c.page_id == pg["id"]), key=lambda b: b["reading_order"])
     page_meta = {"width": pg.get("width"), "height": pg.get("height")}
-    known_ad_boxes = _existing_ad_boxes(c, pg["id"])
+    if ads_only:
+        # The first pass relabels source blocks and adds synthetic ad crops.
+        # Neither those crops nor hand-drawn regions are new page evidence.
+        ordered = [dict(b, kind="text" if b["text"] else "image") for b in ordered
+                   if b["reading_order"] != 9000 and not (
+                       b["kind"] in {"advertisement", "other"} and b["reading_order"] >= 1000)]
     page_image = None
     if pg.get("image_id"):
         page_image = Image.open(BytesIO(storage.read(one(c, assets, assets.c.id == pg["image_id"]))))
@@ -886,14 +1090,23 @@ def analyze_page(c, paper, pg):
         visual = ad_candidates.dedupe_candidates(list(visual) + list(heuristic))
     if yolo_used:
         visual = ad_candidates.isolate_panels(page_image, visual, work_blocks, page_meta)
+        # The detector supplies geometry, not text. Use only words inside the
+        # predicted crop, never the neighboring caption or the whole page.
+        for cand in visual:
+            if not cand.get("text"):
+                cand["text"] = ad_candidates.collect_text_for_box(cand["bbox"], work_blocks)
     if metrics is not None:
         metrics["visual_candidates"] = len(visual)
         metrics["ad_detection_backend"] = "yolo" if yolo_used else "heuristic"
 
     # Prefer visual boxes for ads; text blocks still classified for notices/classifieds.
+    if page_image is not None:
+        visual = list(_panel_ads(c, paper, pg, page_image, work_blocks, page_meta)) + visual
     regions = []
     for cand in visual:
-        regions.append(_synthetic_block(cand, len(regions)))
+        item = _synthetic_block(cand, len(regions))
+        item["visual_signals"] = [*item["visual_signals"], "page_layout"]
+        regions.append(item)
     covered = list(known_ad_boxes)
     for block in work_blocks:
         bbox = block.get("bbox")
@@ -914,14 +1127,15 @@ def analyze_page(c, paper, pg):
             score, signals = 0.0, []
         item = dict(block)
         item["visual_score"] = score
-        item["visual_signals"] = signals
+        item["visual_signals"] = [*signals, "page_layout"]
         item["reading_order"] = len(regions)
         regions.append(item)
 
     page_batch = PageBatch()
     page_batch.sources = work_blocks
     run = None
-    batch_size = 20 if os.getenv("AI_BASE_URL") else 120
+    use_cloud = not ads_only and bool(os.getenv("AI_BASE_URL"))
+    batch_size = 20 if use_cloud else 120
     for start in range(0, max(1, len(regions)), batch_size):
         batch = regions[start : start + batch_size]
         payload = [
@@ -935,7 +1149,7 @@ def analyze_page(c, paper, pg):
             }
             for b in batch
         ]
-        if os.getenv("AI_BASE_URL") and page_image is not None:
+        if use_cloud and page_image is not None:
             import base64
 
             for b, item in zip(batch, payload):
@@ -957,7 +1171,8 @@ def analyze_page(c, paper, pg):
                         "data:image/jpeg;base64," + base64.b64encode(stream.getvalue()).decode()
                     )
         with measure("ai_classification_seconds"):
-            findings, provider, model, raw = intelligence.classify(payload, page=page_meta)
+            classify = intelligence.local_classify if ads_only else intelligence.classify
+            findings, provider, model, raw = classify(payload, page=page_meta)
         metrics = current()
         if metrics is not None:
             metrics["classification_batches"] = metrics.get("classification_batches", 0) + 1
@@ -975,7 +1190,7 @@ def analyze_page(c, paper, pg):
         )
         classified = {index for finding in findings for index in finding.blocks}
         for index, b in enumerate(batch):
-            if index in classified:
+            if ads_only or index in classified:
                 continue
             if b.get("id") and not (b.get("text") or "").strip() and b.get("visual_score", 0) < 0.28:
                 page_batch.kinds["other"].append(b["id"])
@@ -1006,6 +1221,8 @@ def analyze_page(c, paper, pg):
             f = intelligence.enforce_advertisement_gate(f, region, page=page_meta)
 
             if f.category != "advertisement":
+                if ads_only:
+                    continue
                 if primary.get("id") and not region["text"].strip():
                     page_batch.kinds["other"].append(primary["id"])
                 elif primary.get("id") and f.category in ("regular_news", "important_news", "editorial"):
@@ -1015,25 +1232,11 @@ def analyze_page(c, paper, pg):
                         metrics["news_count"] += 1
                 continue
 
-            if any(ad_decision.boxes_nearly_duplicate(bbox, box) or ad_candidates._containment(bbox, box) >= .85 for box in covered):
+            # A grid spanning a verified ad and a news photo can inherit the
+            # ad's copy. Prefer the tight panel in either direction of overlap.
+            if any(ad_decision.boxes_nearly_duplicate(bbox, box) for box in covered):
                 continue
 
-            # Fragment gate: only for thin OCR lines without visual support.
-            if (
-                ad_decision.looks_like_ocr_line_fragment(region["text"], bbox=bbox, page=page_meta)
-                and not ad_decision.looks_like_classified_block(region["text"])
-                and region.get("visual_score", 0) < 0.4
-            ):
-                decision = ad_decision.is_advertisement_candidate(
-                    region["text"],
-                    bbox=bbox,
-                    page=page_meta,
-                    kind=region["kind"],
-                    visual_score=region.get("visual_score", 0),
-                    visual_signals=region.get("visual_signals"),
-                )
-                if not decision["is_advertisement"]:
-                    continue
 
             # Persist a dedicated content block for visual-only ads so the viewer can highlight them.
             source_rows = region_rows
@@ -1086,5 +1289,4 @@ def analyze_page(c, paper, pg):
                     reason="Uncertain advertisement candidate",
                     status="needs_review",
                 )
-    page_batch.flush(c)
-    change(c, pages, pg["id"], status="completed")
+    return page_batch

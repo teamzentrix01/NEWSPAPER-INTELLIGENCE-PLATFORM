@@ -1,5 +1,6 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { api } from "../lib/api";
 import { all, useRead } from "../lib/platform";
 import "./viewer.css";
@@ -14,14 +15,9 @@ export default function Viewer({ initialPaper, initialPage }) {
   const [chosen, pick] = useState(initialPaper);
   const [pageId, num] = useState(initialPage);
   const [note, setNote] = useState("");
-  const [edit, setEdit] = useState(null);
-  const [saving, setSaving] = useState(false);
-  const [deleting, setDeleting] = useState(false);
-  const [dismissedAds, setDismissedAds] = useState(() => new Set());
-  const [regions, setRegions] = useState([]);
-  const [results, setResults] = useState([]);
-  const [drawing, setDrawing] = useState(null);
-  const [extracting, setExtracting] = useState(false);
+  const [showAds, setShowAds] = useState(true);
+  const [selected, selectAd] = useState("");
+  const dialog = useRef(null);
   const [revision, reload] = useState(0);
   const [papers, e1] = useRead(() => all("newspapers"), [revision]),
     pid = chosen || papers?.[0]?.id;
@@ -33,17 +29,6 @@ export default function Viewer({ initialPaper, initialPage }) {
   const pages = loadedPages?.filter((p) => p.paper_id === pid);
   const pg = pages?.find((p) => p.id === pageId) || pages?.[0],
     paper = papers?.find((x) => x.id === pid);
-  useEffect(() => {
-    if (!pg?.id) return;
-    try {
-      const saved = JSON.parse(window.localStorage.getItem("manual-regions:" + pg.id) || "[]");
-      if (Array.isArray(saved)) setRegions(saved);
-    } catch { setRegions([]); }
-  }, [pg?.id]);
-  useEffect(() => {
-    if (!pg?.id) return;
-    window.localStorage.setItem("manual-regions:" + pg.id, JSON.stringify(regions));
-  }, [pg?.id, regions]);
   const pending = ["queued", "processing"].includes(paper?.status);
   useEffect(() => {
     if (!pending) return;
@@ -72,87 +57,11 @@ export default function Viewer({ initialPaper, initialPage }) {
     () => api("pages/" + pg.id + "/viewer"), [pg?.id, revision], !!pg?.image_id,
   );
   const ads = pg && sheet?.page?.id === pg.id
-    ? sheet.advertisements.filter((ad) => ad.status !== "deleted" && !dismissedAds.has(ad.id))
+    ? sheet.advertisements.filter((ad) => ad.status !== "deleted" && ad.bbox?.length === 4)
     : [];
+  const activeAd = ads.find((ad) => ad.id === selected);
+  const registerUrl = "/ads?paper=" + pid;
   const error = e1 || e2 || overlayError || note;
-  function pagePoint(event, target = event.currentTarget) {
-    const rect = target.getBoundingClientRect();
-    return [
-      Math.max(0, Math.min(pg.width, (event.clientX - rect.left) * pg.width / rect.width)),
-      Math.max(0, Math.min(pg.height, (event.clientY - rect.top) * pg.height / rect.height)),
-    ];
-  }
-  function beginRegion(event) {
-    if (event.button !== 0 || !pg?.width) return;
-    const start = pagePoint(event);
-    const area = event.currentTarget;
-    const move = (moveEvent) => {
-      const end = pagePoint(moveEvent, area);
-      setDrawing([Math.min(start[0], end[0]), Math.min(start[1], end[1]), Math.max(start[0], end[0]), Math.max(start[1], end[1])]);
-    };
-    const stop = (upEvent) => {
-      const end = pagePoint(upEvent, area);
-      const box = [Math.min(start[0], end[0]), Math.min(start[1], end[1]), Math.max(start[0], end[0]), Math.max(start[1], end[1])];
-      if (box[2] - box[0] > 5 && box[3] - box[1] > 5) setRegions((items) => [...items, box]);
-      setDrawing(null); window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", stop);
-    };
-    window.addEventListener("pointermove", move); window.addEventListener("pointerup", stop, { once: true });
-  }
-  async function extractRegions() {
-    if (!regions.length || extracting) return;
-    setExtracting(true); setNote("");
-    try {
-      const response = await api("pages/" + pg.id + "/manual-extract", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ regions }) });
-      setResults(response.results || []);
-    } catch (err) { setNote(err.message); } finally { setExtracting(false); }
-  }
-  function startResize(event, ad, corner) {
-    event.preventDefault();
-    event.stopPropagation();
-    const rect = event.currentTarget.closest(".pageWithAds").getBoundingClientRect();
-    const base = ad.bbox.map(Number);
-    const move = (ev) => {
-      const dx = (ev.clientX - event.clientX) * pg.width / rect.width;
-      const dy = (ev.clientY - event.clientY) * pg.height / rect.height;
-      const next = base.slice();
-      if (corner.includes("l")) next[0] = Math.max(0, Math.min(base[2] - 4, base[0] + dx));
-      if (corner.includes("r")) next[2] = Math.min(pg.width, Math.max(base[0] + 4, base[2] + dx));
-      if (corner.includes("t")) next[1] = Math.max(0, Math.min(base[3] - 4, base[1] + dy));
-      if (corner.includes("b")) next[3] = Math.min(pg.height, Math.max(base[1] + 4, base[3] + dy));
-      setEdit({ id: ad.id, bbox: next });
-    };
-    const stop = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", stop); };
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", stop, { once: true });
-  }
-  async function saveBox(ad) {
-    if (!edit || edit.id !== ad.id) return;
-    setSaving(true);
-    try {
-      await api("advertisements/" + ad.id, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ bbox: edit.bbox }) });
-      setEdit(null); reload((value) => value + 1);
-    } catch (err) { setNote(err.message); } finally { setSaving(false); }
-  }
-  async function deleteBox(ad) {
-    setDeleting(true);
-    try {
-      // PATCH remains compatible with a backend process that has not reloaded
-      // the newer DELETE route yet.
-      const response = await fetch("/api/advertisements/" + ad.id, {
-        method: "DELETE", credentials: "same-origin",
-      });
-      if (response.status === 405) {
-        await api("advertisements/" + ad.id, {
-          method: "PATCH", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ status: "deleted" }),
-        });
-      } else if (!response.ok) {
-        throw new Error("Could not delete this advertisement");
-      }
-      setEdit(null);
-      setDismissedAds((current) => new Set([...current, ad.id]));
-    } catch (err) { setNote(err.message); } finally { setDeleting(false); }
-  }
   return (
     <div className="paperViewer">
       <header className="flex flex-wrap items-center justify-between gap-3">
@@ -166,46 +75,61 @@ export default function Viewer({ initialPaper, initialPage }) {
       </header>
       {error && <p role="alert">{error}</p>}
       {pending && <p role="status">Processing this edition…</p>}
+      {paper?.status === "cancelled" && <p role="status">Processing stopped when a newer upload started.</p>}
       {paper?.status === "failed" && <p role="alert">Processing failed. Check upload history.</p>}
       {!pg && !pending && !error && <p className="mu">{pages || papers?.length === 0 ? "No pages available." : "Loading pages…"}</p>}
+      {pg && <div className="flex flex-wrap items-center gap-3">
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={showAds} onChange={(e) => setShowAds(e.target.checked)} />
+          Show ad outlines ({ads.length})
+        </label>
+        {ads.length > 0 && showAds && <span className="mu text-sm">Select an orange number for ad details</span>}
+        <Link className="btn sec ml-auto" href={registerUrl}>View ad register</Link>
+      </div>}
       {pg && <div id="page-reader" className="paperReader">
         <nav aria-label="Newspaper pages" className="paperRail">
           {pages.map((p) => <button key={p.id} aria-current={pg.id === p.id ? "page" : undefined}
             onClick={() => { num(p.id); }}>
             {p.image_id && <img loading="lazy" alt="" src={"/api/assets/" + p.image_id} />}
             Page {p.number}
+            {p.ad_count > 0 && <small className="block text-indigo-700">{p.ad_count} {p.ad_count === 1 ? "ad" : "ads"}</small>}
           </button>)}
         </nav>
         <section key={"preview-" + pg.id} className="paperCanvas">
-          {pg.image_id ? <div className="pageWithAds" onPointerDown={beginRegion}><img className="paperPage" src={"/api/assets/" + pg.image_id} alt={"Newspaper page " + pg.number}
+          {pg.image_id ? <div className="pageWithAds"><img className="paperPage" draggable={false} src={"/api/assets/" + pg.image_id} alt={"Newspaper page " + pg.number}
             width={pg.width} height={pg.height} />
-            {regions.concat(drawing ? [drawing] : []).map((box, i) => {
-              const [left, top, right, bottom] = box;
-              return <span key={i} className="manualRegion" aria-label={"Region " + (i + 1)}
-                style={{ left: left / pg.width * 100 + "%", top: top / pg.height * 100 + "%",
-                  width: (right-left) / pg.width * 100 + "%", height: (bottom-top) / pg.height * 100 + "%" }}>
-                <span>{i + 1}</span>
-              </span>;
+            {showAds && ads.map((ad, index) => {
+              const [left, top, right, bottom] = ad.bbox;
+              const serial = ad.register?.[0] ?? index + 1;
+              const label = "Ad " + serial + " · " + (ad.advertiser || "View details");
+              return <div key={ad.id} className="pageAdOutline" style={{
+                left: left / pg.width * 100 + "%", top: top / pg.height * 100 + "%",
+                width: (right-left) / pg.width * 100 + "%", height: (bottom-top) / pg.height * 100 + "%",
+              }}>
+                <button type="button" aria-label={label} title={label}
+                  onClick={() => { selectAd(ad.id); dialog.current.showModal(); }}>
+                  {serial}
+                </button>
+              </div>;
             })}
           </div> : <p className="mu">Page preview is being prepared.</p>}
         </section>
       </div>}
-      <div className="manualToolbar">
-        <span>{regions.length} region{regions.length === 1 ? "" : "s"} selected</span>
-        <div className="regionList">{regions.map((_, index) => <button type="button" key={index} className="regionChip" onClick={() => setRegions((items) => items.filter((__, itemIndex) => itemIndex !== index))}>Region {String(index + 1).padStart(2, "0")} ×</button>)}</div>
-        <button className="btn sec" onClick={() => { setRegions([]); setResults([]); }} disabled={!regions.length}>Clear selections</button>
-        <button className="btn pri" onClick={extractRegions} disabled={!regions.length || extracting}>{extracting ? "Extracting…" : "Extract Information"}</button>
-      </div>
-      {!!results.length && <section className="manualResults">
-        {results.map((result) => <article className="card manualResult" key={result.region_id}>
-          <h2>{result.region_id}</h2>
-          {result.crop_id && <img className="manualCrop" src={"/api/assets/" + result.crop_id} alt={result.region_id + " source crop"} />}
-          {result.elements?.length ? <div className="richElements">{result.elements.map((element) =>
-            <div key={element.id} className={"richElement " + element.type} dir="auto">{element.text}</div>
-          )}</div> : <p className="viewerText" dir="auto">{result.text || "No readable text found."}</p>}
-          <small>OCR confidence {result.ocr_confidence == null ? "—" : Math.round(result.ocr_confidence * 100) + "%"}</small>
-        </article>)}
-      </section>}
+      <dialog className="adSummary" ref={dialog} aria-label="Advertisement details"
+        onClose={() => selectAd("")}>
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="font-bold">Advertisement {activeAd?.register?.[0]}</h2>
+          <button className="btn sec" onClick={() => dialog.current.close()}>Close</button>
+        </div>
+        {activeAd?.crop_id && <img className="adSummaryCrop" src={"/api/assets/" + activeAd.crop_id} alt="Selected advertisement" />}
+        <dl className="adDetails">
+          {activeAd?.register?.map((value, i) =>
+            <div key={sheet.columns[i]}><dt>{sheet.columns[i]}</dt><dd>{value ?? "Needs review"}</dd></div>
+          )}
+        </dl>
+        <p className="mu text-sm py-3">Dimensions are estimated from the PDF unless a booking size is printed.</p>
+        <Link className="btn pri" href={registerUrl}>View ad register</Link>
+      </dialog>
     </div>
   );
 }

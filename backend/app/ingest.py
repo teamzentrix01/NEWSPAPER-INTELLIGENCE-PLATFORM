@@ -1,6 +1,8 @@
 import http.client
 import ipaddress
 import os
+import re
+from datetime import date as issue_date
 import socket
 import ssl
 from urllib.parse import urlsplit
@@ -11,6 +13,42 @@ from . import storage
 
 MAX_BYTES = int(os.getenv("MAX_PDF_MB", "50")) * 1024**2
 MAX_PAGES = int(os.getenv("MAX_PAGES", "300"))
+
+_MONTHS = (
+    "jan|january|जनवरी", "feb|february|फरवरी|फ़रवरी", "mar|march|मार्च",
+    "apr|april|अप्रैल", "may|मई", "jun|june|जून", "jul|july|जुलाई",
+    "aug|august|अगस्त", "sep|sept|september|सितम्बर|सितंबर",
+    "oct|october|अक्टूबर", "nov|november|नवम्बर|नवंबर", "dec|december|दिसम्बर|दिसंबर",
+)
+_MONTH_NUM = {word: n for n, group in enumerate(_MONTHS, 1) for word in group.split("|")}
+_ISSUE = re.compile(
+    r"(?<!\d)(\d{1,2})[ ._/-]*(" + "|".join(_MONTHS) + r"|\d{1,2})[ ._/-]*(20\d{2})(?!\d)", re.I
+)
+
+
+def issue_metadata(paper, header):
+    """Fill missing fields from the first page's masthead or an issue filename."""
+    values = {}
+    if not paper.get("publication_date"):
+        for source in (header, paper.get("name") or ""):
+            match = _ISSUE.search(source)
+            if not match:
+                continue
+            day, month, year = match.groups()
+            try:
+                number = int(month) if month.isdigit() else _MONTH_NUM[month.lower()]
+                values["publication_date"] = issue_date(int(year), number, int(day))
+                break
+            except ValueError:
+                continue
+    if not paper.get("edition"):
+        edition = re.search(
+            r"(?:\bedition\b|संस्करण)\s*[:\-]\s*([a-zA-Z\u0900-\u0963 ]{2,45})"
+            r"|अंक\s*[:\-]?\s*\d+\s+([\u0900-\u0963]{3,30})(?=\s|$)", header, re.I
+        )
+        if edition:
+            values["edition"] = (edition[1] or edition[2]).strip()
+    return values
 
 
 class PinnedHTTPS(http.client.HTTPSConnection):
@@ -108,6 +146,25 @@ def lock_org(c, oid):
     c.execute(select(org.c.id).where(org.c.id == oid).with_for_update(key_share=True)).first()
 
 
+def _cancel_previous_uploads(c, oid, user_id):
+    # The organization lock serializes concurrent submissions. This update
+    # commits only if the replacement newspaper and job are created too.
+    owned = select(papers.c.id).where(
+        papers.c.org_id == oid, papers.c.uploaded_by == user_id
+    )
+    cancelled = c.scalars(
+        jobs.update().where(
+            jobs.c.org_id == oid, jobs.c.kind == "process",
+            jobs.c.paper_id.in_(owned), jobs.c.status.in_(("queued", "processing")),
+        ).values(status="cancelled", stage="cancelled", dispatch_lease=None)
+        .returning(jobs.c.paper_id)
+    ).all()
+    if cancelled:
+        c.execute(papers.update().where(
+            papers.c.org_id == oid, papers.c.id.in_(cancelled)
+        ).values(status="cancelled"))
+
+
 def intake(c, oid, name, edition, date, data=None, source=None, user_id=None):
     lock_org(c, oid)
     asset = None
@@ -115,6 +172,8 @@ def intake(c, oid, name, edition, date, data=None, source=None, user_id=None):
         data, mime = normalize_upload(data)
         # Storage may share immutable bytes. Each submission owns its results.
         asset = storage.put(c, oid, data, mime)
+    if user_id is not None:
+        _cancel_previous_uploads(c, oid, user_id)
     pid = add(
         c,
         papers,

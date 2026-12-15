@@ -1,0 +1,879 @@
+[
+  {
+    "id": 1, "topic": "Healthcare & Medical", "primary": "Healthcare", "ad_type": "display",
+    "subcategories": {
+      "Diagnostics & Imaging": ["diagnostic","diagnostics","radiologist","radiology","ultrasound","sonography","pathology lab","x ray","mri","ct scan","doppler","डायग्नोस्टिक","डायग्नोस्टिक सेंटर","अल्ट्रासाउंड","अल्ट्रासाउड","पैथोलॉजी","डॉप्लर","एक्स रे"],
+      "Dental Care": ["dental clinic","dental care","dentist","दंत चिकित्सक","दंत चिकित्सा"],
+      "Eye Care": ["eye hospital","eye care","नेत्र चिकित्सालय","आंखों का अस्पताल"],
+      "Fertility & IVF": ["ivf","fertility centre","आईवीएफ"],
+      "Hospitals & Clinics": ["hospital","hospitals","clinic","nursing home","doctor","mbbs","physician","surgeon","medical centre","healthcare","अस्पताल","हॉस्पिटल","क्लिनिक","चिकित्सालय","डॉक्टर","सर्जन","विशेषज्ञ","नर्सिंग होम"]
+    }
+  },
+  {
+    "id": 2, "topic": "Pharmaceutical", "primary": "Healthcare", "ad_type": "display",
+    "subcategories": {
+      "Pharmacies & Medicines": ["pharmacy","medicines","pharma","chemist","medical store","दवाइयां","दवा","मेडिकल स्टोर","फार्मेसी"],
+      "Alternative Medicine & Supplements": ["ayurvedic","homeopathy","supplements","आयुर्वेदिक","होम्योपैथी"]
+    }
+  },
+  {
+    "id": 3, "topic": "Education", "primary": "Education", "ad_type": "education",
+    "subcategories": {
+      "School Admission": ["school","schools","play school","public school","विद्यालय","स्कूल","पब्लिक स्कूल"],
+      "Higher Education / Management Admissions": ["college","university","institute","scholarship","iti","polytechnic","mba","b tech","campus","कॉलेज","महाविद्यालय","विश्वविद्यालय","छात्रवृत्ति","पॉलिटेक्निक"],
+      "Admissions": ["admission","admissions","enrolment","प्रवेश प्रारंभ","प्रवेश शुरू","दाखिला"]
+    }
+  },
+  {
+    "id": 4, "topic": "Coaching & Training", "primary": "Education", "ad_type": "education",
+    "subcategories": {
+      "Coaching & Exam Preparation": ["coaching","academy","upsc","ssc","neet","jee","exam preparation","कोचिंग","एकेडमी","नीट","प्रतियोगी परीक्षा"],
+      "Skills & Training": ["training centre","skill development","computer course","spoken english","कंप्यूटर कोर्स","प्रशिक्षण केंद्र","कौशल विकास"]
+    }
+  },
+  {
+    "id": 5, "topic": "Real Estate", "primary": "Real Estate", "ad_type": "real_estate",
+    "subcategories": {
+      "Residential Property": ["flat","flats","apartment","apartments","villa","villas","township","housing","real estate","फ्लैट","विला","अपार्टमेंट","रियल एस्टेट","आवासीय"],
+      "Land & Commercial Property": ["plot","plots","commercial property","farmhouse","प्लॉट","भूखंड","कमर्शियल प्रॉपर्टी"]
+    }
+  },
+  {
+    "id": 6, "topic": "Construction", "primary": "Construction", "ad_type": "display",
+    "subcategories": {
+      "Building Materials": ["cement","steel","bricks","tiles","marble","construction materials","सीमेंट","सरिया","ईंट","टाइल्स","मार्बल"],
+      "Builders & Contractors": ["construction","builders","contractor","बिल्डर्स","ठेकेदार","निर्माण कार्य"]
+    }
+  },
+  {
+    "id": 7, "topic": "Banking", "primary": "Banking & Finance", "ad_type": "display",
+    "subcategories": {
+      "Banking Services": ["bank","banking","sbi","hdfc","icici","cooperative bank","बैंक","बैंकिंग","सहकारी बैंक"],
+      "Deposits": ["fixed deposit","savings account","saving scheme","सावधि जमा","बचत खाता"]
+    }
+  },
+  {
+    "id": 8, "topic": "Finance & Loans", "primary": "Banking & Finance", "ad_type": "display",
+    "subcategories": {
+      "Loans & Finance": ["finance","loan","loans","emi","microfinance","फाइनेंस","लोन","ऋण","कर्ज"],
+      "Home Loans": ["home loan","housing loan","गृह ऋण","होम लोन"],
+      "Personal & Business Loans": ["personal loan","business loan","पर्सनल लोन","व्यापार ऋण"],
+      "Secured Loans": ["gold loan","vehicle loan","car loan","गोल्ड लोन","वाहन ऋण"]
+    }
+  },
+  {
+    "id": 9, "topic": "Insurance", "primary": "Insurance", "ad_type": "display",
+    "subcategories": {
+      "Insurance Services": ["insurance","बीमा","इंश्योरेंस"],
+      "Life Insurance": ["life insurance","जीवन बीमा"],
+      "Health Insurance": ["health insurance","स्वास्थ्य बीमा"],
+      "Vehicle & Property Insurance": ["motor insurance","vehicle insurance","property insurance","वाहन बीमा","संपत्ति बीमा"]
+    }
+  },
+  {
+    "id": 10, "topic": "Investment", "primary": "Banking & Finance", "ad_type": "display",
+    "subcategories": {
+      "Investment & Securities": ["investment","mutual funds","mutual fund","demat","ipo","bonds","wealth management","stock broker","निवेश","म्यूचुअल फंड","डीमैट","आईपीओ"]
+    }
+  },
+  {
+    "id": 11, "topic": "Automobile", "primary": "Automotive", "ad_type": "display",
+    "subcategories": {
+      "Cars & Commercial Vehicles": ["car","cars","automobile","automobiles","vehicle","motors","suv","truck","tractor","कार","गाड़ी","वाहन","ट्रैक्टर","मोटर्स"],
+      "Two Wheelers": ["bike","bikes","scooter","motorcycle","बाइक","स्कूटर","मोटरसाइकिल"],
+      "Electric Vehicles": ["ev","electric vehicle","electric scooter","इलेक्ट्रिक वाहन","इलेक्ट्रिक स्कूटर"]
+    }
+  },
+  {
+    "id": 12, "topic": "Automobile Services", "primary": "Automotive", "ad_type": "display",
+    "subcategories": {
+      "Service & Spare Parts": ["car service","service centre","car accessories","spare parts","tyres","batteries","सर्विस सेंटर","टायर","बैटरी","स्पेयर पार्ट्स"]
+    }
+  },
+  {
+    "id": 13, "topic": "Electronics", "primary": "Electronics", "ad_type": "display",
+    "subcategories": {
+      "Home Appliances": ["electronics","refrigerator","air conditioner","washing machine","home appliances","led tv","television","इलेक्ट्रॉनिक्स","फ्रिज","टीवी","वाशिंग मशीन","एसी"]
+    }
+  },
+  {
+    "id": 14, "topic": "Mobile & Telecom", "primary": "Telecom", "ad_type": "display",
+    "subcategories": {
+      "Phones & Internet": ["smartphone","mobile phones","mobile shop","broadband","telecom","sim card","recharge","5g","internet plans","मोबाइल शॉप","स्मार्टफोन","ब्रॉडबैंड","रिचार्ज","सिम कार्ड"]
+    }
+  },
+  {
+    "id": 15, "topic": "IT & Software", "primary": "Technology", "ad_type": "display",
+    "subcategories": {
+      "IT Products & Services": ["software","website development","web design","app development","ai services","computer hardware","laptop","सॉफ्टवेयर","वेबसाइट डिजाइन","लैपटॉप","कंप्यूटर हार्डवेयर"]
+    }
+  },
+  {
+    "id": 16, "topic": "Jewellery", "primary": "Jewellery", "ad_type": "display",
+    "subcategories": {
+      "Gold Silver & Diamonds": ["jewellery","jewelry","jewellers","jeweler","jewellers showroom","diamond","gold ornaments","ज्वेलर्स","ज्वैलर्स","ज्वेलरी","आभूषण","सर्राफ","हीरे","सोने चांदी"]
+    }
+  },
+  {
+    "id": 17, "topic": "Fashion & Clothing", "primary": "Fashion & Clothing", "ad_type": "display",
+    "subcategories": {
+      "Garments & Boutiques": ["sarees","saree","garments","clothing","boutique","menswear","womenswear","kidswear","fashion","साड़ी","साड़ियां","वस्त्र","कपड़े","गारमेंट्स","बुटीक"]
+    }
+  },
+  {
+    "id": 18, "topic": "Footwear & Accessories", "primary": "Fashion & Clothing", "ad_type": "display",
+    "subcategories": {
+      "Footwear & Accessories": ["footwear","shoes","handbags","watches","eyewear","opticals","जूते","चप्पल","बैग","घड़ियां","चश्मे","फुटवियर"]
+    }
+  },
+  {
+    "id": 19, "topic": "Beauty & Cosmetics", "primary": "Beauty & Cosmetics", "ad_type": "display",
+    "subcategories": {
+      "Salons & Cosmetics": ["salon","spa","beauty parlour","beauty parlor","cosmetics","makeup","skincare","hair treatment","ब्यूटी पार्लर","सैलून","मेकअप","कॉस्मेटिक्स"]
+    }
+  },
+  {
+    "id": 20, "topic": "Food & Beverages", "primary": "Food & Beverages", "ad_type": "display",
+    "subcategories": {
+      "Packaged Food & Drinks": ["packaged food","tea","coffee","snacks","dairy products","cold drinks","sweets","bakery","चाय","कॉफी","मिठाई","नमकीन","बेकरी","दूध"]
+    }
+  },
+  {
+    "id": 21, "topic": "Restaurant & Hospitality", "primary": "Hospitality", "ad_type": "display",
+    "subcategories": {
+      "Restaurants & Hotels": ["restaurant","hotel","cafe","dhaba","resort","food delivery","रेस्टोरेंट","रेस्तरां","होटल","ढाबा","रिसॉर्ट","कैफे"]
+    }
+  },
+  {
+    "id": 22, "topic": "Retail & Shopping", "primary": "Retail", "ad_type": "retail",
+    "subcategories": {
+      "Retail Stores": ["shopping mall","supermarket","departmental store","wholesale market","mart","showroom","retail store","मॉल","सुपरमार्केट","थोक बाजार","मार्ट","शोरूम"]
+    }
+  },
+  {
+    "id": 23, "topic": "E-Commerce", "primary": "Retail", "ad_type": "retail",
+    "subcategories": {
+      "Online Shopping": ["ecommerce","e commerce","online shopping","shopping app","online sale","delivery platform","ऑनलाइन शॉपिंग","ऑनलाइन सेल","ई कॉमर्स"]
+    }
+  },
+  {
+    "id": 24, "topic": "Furniture & Furnishing", "primary": "Furniture & Furnishing", "ad_type": "display",
+    "subcategories": {
+      "Furniture & Decor": ["furniture","sofa","mattress","curtains","home decor","office furniture","फर्नीचर","सोफा","गद्दे","पर्दे","पलंग"]
+    }
+  },
+  {
+    "id": 25, "topic": "Interior & Architecture", "primary": "Interior & Architecture", "ad_type": "display",
+    "subcategories": {
+      "Design & Renovation": ["interior","architect","modular kitchen","wallpaper","renovation","इंटीरियर","आर्किटेक्ट","मॉड्यूलर किचन","वॉलपेपर"]
+    }
+  },
+  {
+    "id": 26, "topic": "Electrical & Lighting", "primary": "Electrical & Lighting", "ad_type": "display",
+    "subcategories": {
+      "Electrical Equipment": ["electricals","led lights","lighting","inverter","generator","wires","switches","fans","इलेक्ट्रिकल्स","इन्वर्टर","जनरेटर","पंखे","एलईडी लाइट"]
+    }
+  },
+  {
+    "id": 27, "topic": "Solar & Energy", "primary": "Solar & Energy", "ad_type": "display",
+    "subcategories": {
+      "Solar & Renewable Energy": ["solar","solar panels","solar pump","rooftop solar","renewable energy","सोलर","सौर ऊर्जा","सोलर पैनल","सौर पंप"]
+    }
+  },
+  {
+    "id": 28, "topic": "Agriculture", "primary": "Agriculture", "ad_type": "display",
+    "subcategories": {
+      "Farm Inputs & Equipment": ["agriculture","seeds","fertilizers","pesticides","irrigation","farm equipment","कृषि","बीज","उर्वरक","खाद","कीटनाशक","सिंचाई","कृषि यंत्र"]
+    }
+  },
+  {
+    "id": 29, "topic": "Dairy & Animal Husbandry", "primary": "Agriculture", "ad_type": "display",
+    "subcategories": {
+      "Dairy & Livestock": ["cattle feed","dairy farm","poultry","animal husbandry","veterinary services","पशु आहार","डेयरी फार्म","मुर्गी पालन","पशुपालन"]
+    }
+  },
+  {
+    "id": 30, "topic": "Industrial & Manufacturing", "primary": "Industrial & Manufacturing", "ad_type": "display",
+    "subcategories": {
+      "Machinery & Tools": ["machinery","industrial tools","machine tools","manufacturing","factory equipment","मशीनरी","औद्योगिक उपकरण","मशीन टूल्स","विनिर्माण"]
+    }
+  },
+  {
+    "id": 31, "topic": "FMCG & Household Products", "primary": "Consumer Goods", "ad_type": "display",
+    "subcategories": {
+      "Household Products": ["soap","shampoo","detergent","toothpaste","cleaning products","fmcg","साबुन","शैम्पू","डिटर्जेंट","टूथपेस्ट"]
+    }
+  },
+  {
+    "id": 32, "topic": "Travel & Tourism", "primary": "Travel & Tourism", "ad_type": "display",
+    "subcategories": {
+      "Tours & Holidays": ["tour package","tour packages","holiday package","tourism","travel agency","travels","टूर पैकेज","ट्रैवल्स","पर्यटन","ट्रैवल एजेंसी"]
+    }
+  },
+  {
+    "id": 33, "topic": "Transport & Logistics", "primary": "Transport & Logistics", "ad_type": "display",
+    "subcategories": {
+      "Transport & Delivery": ["transport","logistics","courier","packers and movers","taxi","bus service","ट्रांसपोर्ट","कूरियर","पैकर्स","टैक्सी","बस सेवा"]
+    }
+  },
+  {
+    "id": 34, "topic": "Entertainment", "primary": "Entertainment", "ad_type": "display",
+    "subcategories": {
+      "Movies & Shows": ["movie","movies","cinema","film","ott","streaming","theatre","सिनेमा","फिल्म","थिएटर","ओटीटी"]
+    }
+  },
+  {
+    "id": 35, "topic": "Sports & Fitness", "primary": "Sports & Fitness", "ad_type": "display",
+    "subcategories": {
+      "Gym & Sports": ["fitness","gym","yoga centre","sports academy","sports equipment","जिम","फिटनेस","योग केंद्र","खेल अकादमी"]
+    }
+  },
+  {
+    "id": 36, "topic": "Wedding Services", "primary": "Wedding Services", "ad_type": "display",
+    "subcategories": {
+      "Venues & Wedding Services": ["marriage lawn","banquet hall","catering","decoration","wedding photography","wedding planner","मैरिज लॉन","बैंक्वेट हॉल","कैटरिंग","विवाह मंडप","शादी हॉल"]
+    }
+  },
+  {
+    "id": 37, "topic": "Event Management", "primary": "Event Management", "ad_type": "display",
+    "subcategories": {
+      "Events & Conferences": ["event management","event planner","concert","corporate events","इवेंट मैनेजमेंट","इवेंट प्लानर","कॉन्सर्ट"]
+    }
+  },
+  {
+    "id": 38, "topic": "Legal Services", "primary": "Legal Services", "ad_type": "display",
+    "subcategories": {
+      "Law Firms & Advocates": ["advocate","law firm","legal consultancy","legal services","अधिवक्ता","वकील","कानूनी सलाह","विधिक सेवा"]
+    }
+  },
+  {
+    "id": 39, "topic": "Accounting & Taxation", "primary": "Accounting & Taxation", "ad_type": "display",
+    "subcategories": {
+      "CA & Tax Services": ["chartered accountant","gst services","income tax return","tax consultant","audit services","चार्टर्ड अकाउंटेंट","जीएसटी","आयकर रिटर्न","टैक्स सलाहकार"]
+    }
+  },
+  {
+    "id": 40, "topic": "Business Consultancy", "primary": "Business Consultancy", "ad_type": "display",
+    "subcategories": {
+      "Consulting & Startups": ["business consultant","management services","startup support","project consultancy","बिजनेस कंसल्टेंट","व्यापार परामर्श","परियोजना सलाहकार"]
+    }
+  },
+  {
+    "id": 41, "topic": "Advertising & Marketing", "primary": "Advertising & Marketing", "ad_type": "display",
+    "subcategories": {
+      "Print & Digital Marketing": ["digital marketing","advertising agency","printing press","hoardings","branding","डिजिटल मार्केटिंग","विज्ञापन एजेंसी","प्रिंटिंग प्रेस","होर्डिंग"]
+    }
+  },
+  {
+    "id": 42, "topic": "Security Services", "primary": "Security Services", "ad_type": "display",
+    "subcategories": {
+      "Guards & Surveillance": ["security guards","security services","cctv","security systems","सुरक्षा गार्ड","सिक्योरिटी","सीसीटीवी"]
+    }
+  },
+  {
+    "id": 43, "topic": "Home Services", "primary": "Home Services", "ad_type": "display",
+    "subcategories": {
+      "Repairs & Maintenance": ["electrician","plumber","pest control","cleaning services","painting service","repair services","इलेक्ट्रीशियन","प्लंबर","पेस्ट कंट्रोल","मरम्मत","सफाई सेवा"]
+    }
+  },
+  {
+    "id": 44, "topic": "Water & Sanitation", "primary": "Water & Sanitation", "ad_type": "display",
+    "subcategories": {
+      "Water & Sanitary Products": ["ro purifier","water purifier","water tank","sanitary products","sanitaryware","वाटर प्यूरीफायर","पानी की टंकी","सैनिटरी","आरओ"]
+    }
+  },
+  {
+    "id": 45, "topic": "Petroleum & Gas", "primary": "Petroleum & Gas", "ad_type": "display",
+    "subcategories": {
+      "Fuel & Gas": ["petrol pump","lpg","cng","gas agency","lubricants","पेट्रोल पंप","गैस एजेंसी","एलपीजी","सीएनजी"]
+    }
+  },
+  {
+    "id": 46, "topic": "Books & Stationery", "primary": "Books & Stationery", "ad_type": "display",
+    "subcategories": {
+      "Books & Supplies": ["book store","bookshop","books","stationery","school supplies","किताबें","पुस्तकें","बुक स्टोर","स्टेशनरी"]
+    }
+  },
+  {
+    "id": 47, "topic": "Toys & Baby Products", "primary": "Consumer Goods", "ad_type": "display",
+    "subcategories": {
+      "Toys & Childcare": ["toys","baby care","baby products","kids products","childcare","खिलौने","बेबी केयर","शिशु उत्पाद"]
+    }
+  },
+  {
+    "id": 48, "topic": "Pets & Animal Care", "primary": "Pets & Animal Care", "ad_type": "display",
+    "subcategories": {
+      "Pet Supplies & Care": ["pet shop","pet food","pet grooming","veterinary clinic","पेट शॉप","पशु चिकित्सालय","पशु चिकित्सा"]
+    }
+  },
+  {
+    "id": 49, "topic": "Luxury Products", "primary": "Luxury Products", "ad_type": "display",
+    "subcategories": {
+      "Premium Products": ["luxury watches","premium cars","luxury cars","designer products","luxury products","लग्जरी कार","लग्जरी घड़ियां","प्रीमियम उत्पाद"]
+    }
+  },
+  {
+    "id": 50, "topic": "Franchise & Dealership", "primary": "Business Opportunity", "ad_type": "classified",
+    "subcategories": {
+      "Franchise & Dealership": ["franchise","distributor required","dealership","डीलरशिप","फ्रेंचाइजी","फ्रेंचाइज़ी","वितरक चाहिए"]
+    }
+  },
+  {
+    "id": 51, "topic": "Recruitment", "primary": "Recruitment", "ad_type": "recruitment",
+    "subcategories": {
+      "Jobs & Internships": ["recruitment","job opening","staff required","staff wanted","walk in interview","vacancy","vacancies","hiring","internship","teachers required","भर्ती","रिक्ति","रिक्तियां","स्टाफ चाहिए","आवश्यकता है","नियुक्ति हेतु"]
+    }
+  },
+  {
+    "id": 52, "topic": "Job Wanted", "primary": "Recruitment", "ad_type": "classified",
+    "subcategories": {
+      "Job Wanted": ["job wanted","seeking employment","job required","looking for work","part time work","नौकरी चाहिए","काम चाहिए","रोजगार चाहिए"]
+    }
+  },
+  {
+    "id": 53, "topic": "Matrimonial", "primary": "Matrimonial", "ad_type": "matrimonial",
+    "subcategories": {
+      "Bride & Groom": ["matrimonial","bride wanted","groom wanted","bride required","groom required","marriage bureau","remarriage","वैवाहिक","वर चाहिए","वधू चाहिए","वर की तलाश","वधू की तलाश","रिश्ता चाहिए","पुनर्विवाह","विवाह योग्य"]
+    }
+  },
+  {
+    "id": 54, "topic": "Property for Sale", "primary": "Real Estate", "ad_type": "classified",
+    "subcategories": {
+      "Property for Sale": ["property for sale","flat for sale","house for sale","land for sale","plot for sale","shop for sale","मकान बिकाऊ","प्लॉट बिकाऊ","बिकाऊ जमीन","प्लॉट बिक्री","मकान बिक्री"]
+    }
+  },
+  {
+    "id": 55, "topic": "Property for Rent", "primary": "Real Estate", "ad_type": "classified",
+    "subcategories": {
+      "Property for Rent": ["for rent","to let","for lease","shop on rent","house rent","office space","किराए पर","किराये पर","किराए हेतु","किराये हेतु"]
+    }
+  },
+  {
+    "id": 56, "topic": "Accommodation", "primary": "Accommodation", "ad_type": "classified",
+    "subcategories": {
+      "PG & Hostels": ["paying guest","pg accommodation","hostel","room required","guest house","पीजी","हॉस्टल","छात्रावास","कमरा चाहिए"]
+    }
+  },
+  {
+    "id": 57, "topic": "Vehicle Sale & Purchase", "primary": "Automotive", "ad_type": "classified",
+    "subcategories": {
+      "Used Vehicles": ["used car","used cars","second hand car","bike for sale","car for sale","pre owned vehicles","पुरानी कार","पुरानी गाड़ी","सेकंड हैंड कार","कार बिकाऊ"]
+    }
+  },
+  {
+    "id": 58, "topic": "Buy & Sell", "primary": "Classifieds", "ad_type": "classified",
+    "subcategories": {
+      "Used Goods": ["buy and sell","used goods","second hand","old furniture","खरीद बिक्री","पुराना सामान","सेकंड हैंड","बिकाऊ"]
+    }
+  },
+  {
+    "id": 59, "topic": "Business Opportunity", "primary": "Business Opportunity", "ad_type": "classified",
+    "subcategories": {
+      "Partnerships & Investment": ["business opportunity","business for sale","partner wanted","investment required","व्यापार का अवसर","साझेदार चाहिए","निवेशक चाहिए"]
+    }
+  },
+  {
+    "id": 60, "topic": "Personal Services", "primary": "Personal Services", "ad_type": "classified",
+    "subcategories": {
+      "Domestic Services": ["domestic help","driver required","cook required","caretaker","maid required","ड्राइवर चाहिए","घरेलू सहायक","रसोइया चाहिए","केयरटेकर"]
+    }
+  },
+  {
+    "id": 61, "topic": "Tuition Services", "primary": "Education", "ad_type": "classified",
+    "subcategories": {
+      "Private Tuition": ["tuition","tutor","online tuition","home tutor","private teacher","ट्यूशन","होम ट्यूटर","निजी शिक्षक"]
+    }
+  },
+  {
+    "id": 62, "topic": "Astrology & Vastu", "primary": "Astrology & Vastu", "ad_type": "classified",
+    "subcategories": {
+      "Astrology & Vastu": ["astrology","astrologer","vastu","kundli","jyotish","horoscope","ज्योतिष","वास्तु","कुंडली","राशिफल"]
+    }
+  },
+  {
+    "id": 63, "topic": "Lost & Found", "primary": "Personal Announcement", "ad_type": "lost_found",
+    "subcategories": {
+      "Lost Documents & Articles": ["lost and found","lost documents","lost certificate","lost my","lost marksheet","खोया पाया","गुम हो गया","खो गया","खो गई","गुमशुदा दस्तावेज","प्रमाण पत्र खो"]
+    }
+  },
+  {
+    "id": 64, "topic": "Missing Person", "primary": "Personal Announcement", "ad_type": "lost_found",
+    "subcategories": {
+      "Missing Person": ["missing person","missing child","missing boy","missing girl","गुमशुदा","गुमशुदगी","लापता बच्चे","लापता व्यक्ति","तलाश है"]
+    }
+  },
+  {
+    "id": 65, "topic": "Name Change", "primary": "Legal / Insolvency", "ad_type": "public_notice",
+    "subcategories": {
+      "Name Change": ["name change","change of name","changed my name","henceforth known","नाम परिवर्तन","नाम बदलकर","अपना नाम","नाम संशोधन"]
+    }
+  },
+  {
+    "id": 66, "topic": "Document Correction", "primary": "Personal Announcement", "ad_type": "public_notice",
+    "subcategories": {
+      "Document Correction": ["document correction","spelling correction","correction of name","date of birth correction","जन्मतिथि संशोधन","नाम सुधार","दस्तावेज सुधार","जन्म तिथि सुधार"]
+    }
+  },
+  {
+    "id": 67, "topic": "Personal Announcement", "primary": "Personal Announcement", "ad_type": "public_notice",
+    "subcategories": {
+      "Personal Announcement": ["personal announcement","family announcement","personal declaration","व्यक्तिगत सूचना","पारिवारिक घोषणा","निजी संदेश"]
+    }
+  },
+  {
+    "id": 68, "topic": "Central Government", "primary": "Government / PSU", "ad_type": "government_notification",
+    "subcategories": {
+      "Central Government": ["government of india","ministry of","central government","भारत सरकार","केंद्र सरकार","केन्द्रीय मंत्रालय"]
+    }
+  },
+  {
+    "id": 69, "topic": "State Government", "primary": "Government / PSU", "ad_type": "government_notification",
+    "subcategories": {
+      "State Government": ["state government","government of uttar pradesh","state scheme","राज्य सरकार","उत्तर प्रदेश सरकार","प्रदेश सरकार","प्रदेश शासन"]
+    }
+  },
+  {
+    "id": 70, "topic": "Local Government", "primary": "Government / PSU", "ad_type": "government_notification",
+    "subcategories": {
+      "Local Government": ["municipal corporation","municipality","municipal council","gram panchayat","district administration","नगर निगम","नगर पालिका","नगर पंचायत","ग्राम पंचायत","जिला प्रशासन"]
+    }
+  },
+  {
+    "id": 71, "topic": "Government Schemes", "primary": "Government / PSU", "ad_type": "government_notification",
+    "subcategories": {
+      "Welfare Schemes": ["government scheme","pension scheme","housing scheme","subsidy scheme","yojana","सरकारी योजना","पेंशन योजना","आवास योजना","कल्याण योजना","प्रधानमंत्री योजना"]
+    }
+  },
+  {
+    "id": 72, "topic": "Public Awareness", "primary": "Public Awareness", "ad_type": "government_notification",
+    "subcategories": {
+      "Awareness Campaigns": ["public awareness","save water","swachh bharat","road safety","awareness campaign","जन जागरूकता","स्वच्छ भारत","जल संरक्षण","सड़क सुरक्षा","जनहित में जारी"]
+    }
+  },
+  {
+    "id": 73, "topic": "Public Health", "primary": "Public Awareness", "ad_type": "government_notification",
+    "subcategories": {
+      "Health Campaigns": ["vaccination","polio drive","immunization","health campaign","टीकाकरण","पल्स पोलियो","स्वास्थ्य अभियान","जन स्वास्थ्य"]
+    }
+  },
+  {
+    "id": 74, "topic": "Government Recruitment", "primary": "Government / PSU", "ad_type": "recruitment",
+    "subcategories": {
+      "Government Recruitment": ["government recruitment","government jobs","public service commission","recruitment board","सरकारी नौकरी","भर्ती बोर्ड","लोक सेवा आयोग","सरकारी भर्ती"]
+    }
+  },
+  {
+    "id": 75, "topic": "Government Tender", "primary": "Government / PSU", "ad_type": "tender",
+    "subcategories": {
+      "Government Tender": ["government tender","municipal tender","public works tender","सरकारी निविदा","शासकीय निविदा"]
+    }
+  },
+  {
+    "id": 76, "topic": "Government Auction", "primary": "Government / PSU", "ad_type": "auction",
+    "subcategories": {
+      "Government Auction": ["government auction","scrap auction","government vehicle auction","सरकारी नीलामी","कबाड़ नीलामी","सरकारी वाहनों की नीलामी"]
+    }
+  },
+  {
+    "id": 77, "topic": "Infrastructure Development", "primary": "Government / PSU", "ad_type": "government_notification",
+    "subcategories": {
+      "Infrastructure Development": ["infrastructure development","road construction","metro project","bridge construction","सड़क निर्माण","पुल निर्माण","मेट्रो परियोजना","विकास परियोजना"]
+    }
+  },
+  {
+    "id": 78, "topic": "Government Education", "primary": "Government / PSU", "ad_type": "education",
+    "subcategories": {
+      "Public Education": ["government school","government college","government scholarship","सरकारी विद्यालय","राजकीय महाविद्यालय","सरकारी छात्रवृत्ति"]
+    }
+  },
+  {
+    "id": 79, "topic": "Public Utility", "primary": "Government / PSU", "ad_type": "government_notification",
+    "subcategories": {
+      "Public Utilities": ["electricity department","water department","water supply","power corporation","बिजली विभाग","विद्युत विभाग","जल विभाग","जल निगम","जलापूर्ति"]
+    }
+  },
+  {
+    "id": 80, "topic": "Government Events", "primary": "Government / PSU", "ad_type": "government_notification",
+    "subcategories": {
+      "Government Events": ["foundation stone","project inauguration","inauguration ceremony","शिलान्यास","लोकार्पण","उद्घाटन समारोह"]
+    }
+  },
+  {
+    "id": 81, "topic": "Election Awareness", "primary": "Public Awareness", "ad_type": "government_notification",
+    "subcategories": {
+      "Voter Awareness": ["voter registration","voter awareness","election commission","मतदाता पंजीकरण","मतदाता जागरूकता","निर्वाचन आयोग","मतदान अवश्य करें"]
+    }
+  },
+  {
+    "id": 82, "topic": "Public Sector Undertakings", "primary": "Government / PSU", "ad_type": "government_notification",
+    "subcategories": {
+      "Public Sector": ["public sector undertaking","psu","indian railways","government corporation","भारतीय रेल","सार्वजनिक उपक्रम","सरकारी निगम"]
+    }
+  },
+  {
+    "id": 83, "topic": "Public Notice", "primary": "Public Notices", "ad_type": "public_notice",
+    "subcategories": {
+      "Public Notice": ["public notice","public announcement","notice to public","सार्वजनिक सूचना","आवश्यक सूचना","आम सूचना","सर्वसाधारण को सूचित"]
+    }
+  },
+  {
+    "id": 84, "topic": "Legal Notice", "primary": "Legal / Insolvency", "ad_type": "legal_notice",
+    "subcategories": {
+      "Legal Notice": ["legal notice","legal declaration","advocate notice","कानूनी नोटिस","विधिक सूचना","कानूनी सूचना"]
+    }
+  },
+  {
+    "id": 85, "topic": "Court Notice", "primary": "Legal / Insolvency", "ad_type": "legal_notice",
+    "subcategories": {
+      "Court Notice": ["court notice","summons","in the court of","court order","न्यायालय सूचना","न्यायालय में","समन","न्यायालय आदेश"]
+    }
+  },
+  {
+    "id": 86, "topic": "Property Notice", "primary": "Legal / Insolvency", "ad_type": "legal_notice",
+    "subcategories": {
+      "Property Notice": ["property notice","title verification","property dispute","title clearance","संपत्ति संबंधी सूचना","स्वामित्व सत्यापन","भूमि संबंधी सूचना"]
+    }
+  },
+  {
+    "id": 87, "topic": "Bank Auction", "primary": "Banking & Finance", "ad_type": "auction",
+    "subcategories": {
+      "Bank Auction": ["bank auction","property e auction","e auction","pledged gold auction","immovable property auction","बैंक नीलामी","ई नीलामी","संपत्ति की नीलामी"]
+    }
+  },
+  {
+    "id": 88, "topic": "Bank Recovery Notice", "primary": "Banking & Finance", "ad_type": "public_notice",
+    "subcategories": {
+      "SARFAESI Demand / NPA Notice": ["sarfaesi","demand notice","npa","secured creditor","possession notice","bank recovery","personal guarantor","कब्जा सूचना","मांग सूचना","बैंक वसूली","सरफेसी"]
+    }
+  },
+  {
+    "id": 89, "topic": "Insolvency & Bankruptcy", "primary": "Legal / Insolvency", "ad_type": "legal_notice",
+    "subcategories": {
+      "Insolvency & Bankruptcy": ["insolvency","bankruptcy","nclt","nclat","ibc","liquidator","liquidation","resolution professional","दिवाला","दिवालियापन","परिसमापन"]
+    }
+  },
+  {
+    "id": 90, "topic": "Tender Notice", "primary": "Government / PSU", "ad_type": "tender",
+    "subcategories": {
+      "Tender Notice": ["tender","tenders","tender notice","e tender","notice inviting tender","nit","निविदा","निविदाएं","निविदा सूचना","ई निविदा","टेंडर"]
+    }
+  },
+  {
+    "id": 91, "topic": "Procurement Notice", "primary": "Procurement", "ad_type": "tender",
+    "subcategories": {
+      "Procurement Notice": ["rfp","rfq","eoi","expression of interest","request for proposal","quotation invited","procurement notice","कोटेशन आमंत्रित","रुचि की अभिव्यक्ति","क्रय सूचना"]
+    }
+  },
+  {
+    "id": 92, "topic": "Company Notice", "primary": "Corporate / Conglomerate", "ad_type": "public_notice",
+    "subcategories": {
+      "Company Notice": ["company notice","company registration","company closure","merger","acquisition","कंपनी पंजीकरण","कंपनी बंद","कंपनी विलय"]
+    }
+  },
+  {
+    "id": 93, "topic": "Shareholder Notice", "primary": "Corporate / Conglomerate", "ad_type": "financial_notice",
+    "subcategories": {
+      "Shareholder Notice": ["agm","egm","annual general meeting","dividend notice","share transfer","shareholders","वार्षिक आम बैठक","शेयरधारक","लाभांश सूचना"]
+    }
+  },
+  {
+    "id": 94, "topic": "Financial Results", "primary": "Corporate / Conglomerate", "ad_type": "financial_notice",
+    "subcategories": {
+      "Financial Results": ["financial results","quarterly results","annual results","financial statements","वित्तीय परिणाम","तिमाही परिणाम","वार्षिक परिणाम"]
+    }
+  },
+  {
+    "id": 95, "topic": "Partnership Notice", "primary": "Legal / Insolvency", "ad_type": "legal_notice",
+    "subcategories": {
+      "Partnership Notice": ["partnership notice","dissolution of partnership","partnership deed","partnership dissolution","साझेदारी समाप्ति","साझेदारी विघटन","साझेदारी विलेख"]
+    }
+  },
+  {
+    "id": 96, "topic": "Disownment Notice", "primary": "Legal / Insolvency", "ad_type": "legal_notice",
+    "subcategories": {
+      "Disownment Notice": ["disownment","disowned","disown my","बेदखली","बेदखल","संबंध विच्छेद"]
+    }
+  },
+  {
+    "id": 97, "topic": "Objection Notice", "primary": "Legal / Insolvency", "ad_type": "public_notice",
+    "subcategories": {
+      "Objection Notice": ["objections invited","claims and objections","objection notice","आपत्ति आमंत्रण","दावा आपत्ति","आपत्तियां आमंत्रित"]
+    }
+  },
+  {
+    "id": 98, "topic": "Succession Notice", "primary": "Legal / Insolvency", "ad_type": "legal_notice",
+    "subcategories": {
+      "Succession Notice": ["succession certificate","legal heir","inheritance notice","उत्तराधिकार","कानूनी वारिस","विरासत सूचना"]
+    }
+  },
+  {
+    "id": 99, "topic": "Land Acquisition", "primary": "Government / PSU", "ad_type": "public_notice",
+    "subcategories": {
+      "Land Acquisition": ["land acquisition","compensation notice","भूमि अधिग्रहण","मुआवजा सूचना"]
+    }
+  },
+  {
+    "id": 100, "topic": "Corrigendum", "primary": "Public Notices", "ad_type": "public_notice",
+    "subcategories": {
+      "Corrigendum": ["corrigendum","erratum","date extension","amended notice","शुद्धि पत्र","शुद्धिपत्र","संशोधित सूचना","तिथि विस्तार"]
+    }
+  },
+  {
+    "id": 101, "topic": "Cancellation Notice", "primary": "Public Notices", "ad_type": "public_notice",
+    "subcategories": {
+      "Cancellation Notice": ["cancellation notice","tender cancellation","auction cancellation","appointment cancellation","निरस्तीकरण सूचना","निविदा निरस्त","नीलामी निरस्त"]
+    }
+  },
+  {
+    "id": 102, "topic": "Environmental Notice", "primary": "Public Notices", "ad_type": "public_notice",
+    "subcategories": {
+      "Environmental Notice": ["environmental clearance","public hearing","pollution control board","पर्यावरण स्वीकृति","जन सुनवाई","प्रदूषण नियंत्रण"]
+    }
+  },
+  {
+    "id": 103, "topic": "Trademark & Copyright", "primary": "Legal / Insolvency", "ad_type": "legal_notice",
+    "subcategories": {
+      "Trademark & Copyright": ["trademark","copyright notice","brand ownership","intellectual property","ट्रेडमार्क","कॉपीराइट","बौद्धिक संपदा"]
+    }
+  },
+  {
+    "id": 104, "topic": "Political Party", "primary": "Political", "ad_type": "political",
+    "subcategories": {
+      "Party Promotion": ["political party","membership drive","bjp","congress party","samajwadi party","aam aadmi party","भाजपा","भारतीय जनता पार्टी","कांग्रेस","समाजवादी पार्टी","आम आदमी पार्टी","बहुजन समाज पार्टी","सदस्यता अभियान"]
+    }
+  },
+  {
+    "id": 105, "topic": "Election Campaign", "primary": "Political", "ad_type": "political",
+    "subcategories": {
+      "Election Campaign": ["vote for","electoral candidate","election campaign","election symbol","cast your vote for","वोट दें","वोट दीजिए","मत दें","विजयी बनाएं","विजयी बनायें","चुनाव चिन्ह","प्रत्याशी","उम्मीदवार"]
+    }
+  },
+  {
+    "id": 106, "topic": "Political Greetings", "primary": "Political", "ad_type": "greeting",
+    "subcategories": {
+      "Political Greetings": ["political greetings","greetings from mla","सांसद की शुभकामनाएं","विधायक की शुभकामनाएं","राजनीतिक शुभकामनाएं"]
+    }
+  },
+  {
+    "id": 107, "topic": "Political Congratulations", "primary": "Political", "ad_type": "greeting",
+    "subcategories": {
+      "Political Congratulations": ["election victory","congratulations on election","elected unopposed","विजय की बधाई","निर्वाचित होने पर","चुनाव जीतने पर","पद मिलने पर"]
+    }
+  },
+  {
+    "id": 108, "topic": "Political Welcome", "primary": "Political", "ad_type": "political",
+    "subcategories": {
+      "Political Welcome": ["welcome our leader","welcome the minister","welcome to our constituency","मंत्री जी का स्वागत","नेता जी का स्वागत","क्षेत्र में स्वागत"]
+    }
+  },
+  {
+    "id": 109, "topic": "Political Events", "primary": "Political", "ad_type": "political",
+    "subcategories": {
+      "Political Events": ["political rally","public rally","party convention","जनसभा","जनसंपर्क कार्यक्रम","चुनावी रैली","राजनीतिक सम्मेलन"]
+    }
+  },
+  {
+    "id": 110, "topic": "Political Achievements", "primary": "Political", "ad_type": "political",
+    "subcategories": {
+      "Political Achievements": ["years of service","achievements in office","development record","विकास कार्य","उपलब्धियां","कार्यकाल की सफलता","विकास के वर्ष"]
+    }
+  },
+  {
+    "id": 111, "topic": "Political Tribute", "primary": "Political", "ad_type": "tribute",
+    "subcategories": {
+      "Political Tribute": ["tribute to our leader","tribute to former minister","नेता जी की पुण्यतिथि","नेताजी की जयंती","राजनीतिक श्रद्धांजलि"]
+    }
+  },
+  {
+    "id": 112, "topic": "Obituary", "primary": "Personal & Social", "ad_type": "obituary",
+    "subcategories": {
+      "Obituary": ["obituary","passed away","sad demise","condolence","शोक संदेश","शोक सूचना","निधन सूचना","दुखद निधन"]
+    }
+  },
+  {
+    "id": 113, "topic": "Tribute", "primary": "Personal & Social", "ad_type": "tribute",
+    "subcategories": {
+      "Tribute": ["tribute","heartfelt tribute","in loving memory","श्रद्धांजलि","भावभीनी श्रद्धांजलि","श्रद्धांजली","सादर नमन"]
+    }
+  },
+  {
+    "id": 114, "topic": "Death Anniversary", "primary": "Personal & Social", "ad_type": "tribute",
+    "subcategories": {
+      "Death Anniversary": ["death anniversary","memorial day","पुण्यतिथि","बरसी","स्मृति दिवस"]
+    }
+  },
+  {
+    "id": 115, "topic": "Funeral Announcement", "primary": "Personal & Social", "ad_type": "obituary",
+    "subcategories": {
+      "Funeral Announcement": ["funeral","cremation","prayer meeting","memorial service","अंतिम संस्कार","तेरहवीं","उठावनी","शोक सभा","अंत्येष्टि"]
+    }
+  },
+  {
+    "id": 116, "topic": "Birthday Greetings", "primary": "Personal & Social", "ad_type": "greeting",
+    "subcategories": {
+      "Birthday Greetings": ["happy birthday","birthday greetings","birthday wishes","जन्मदिन","जन्म दिवस","जन्मदिवस"]
+    }
+  },
+  {
+    "id": 117, "topic": "Marriage Greetings", "primary": "Personal & Social", "ad_type": "greeting",
+    "subcategories": {
+      "Marriage Greetings": ["wedding anniversary","happy anniversary","engagement wishes","wedding wishes","वैवाहिक वर्षगांठ","शादी की सालगिरह","विवाह की बधाई","सगाई"]
+    }
+  },
+  {
+    "id": 118, "topic": "Congratulations", "primary": "Personal & Social", "ad_type": "greeting",
+    "subcategories": {
+      "Congratulations": ["congratulations","heartiest congratulations","बधाई","हार्दिक बधाई","उत्तीर्ण होने पर","पदोन्नति पर"]
+    }
+  },
+  {
+    "id": 119, "topic": "Welcome & Felicitation", "primary": "Personal & Social", "ad_type": "greeting",
+    "subcategories": {
+      "Welcome & Felicitation": ["hearty welcome","warm welcome","felicitation","स्वागत","अभिनंदन","सम्मान समारोह"]
+    }
+  },
+  {
+    "id": 120, "topic": "Thanksgiving", "primary": "Personal & Social", "ad_type": "greeting",
+    "subcategories": {
+      "Thanksgiving": ["thank you","vote of thanks","heartfelt thanks","धन्यवाद ज्ञापन","आभार","हार्दिक धन्यवाद"]
+    }
+  },
+  {
+    "id": 121, "topic": "Festival Greetings", "primary": "Personal & Social", "ad_type": "greeting",
+    "subcategories": {
+      "Festival Greetings": ["festival greetings","happy diwali","diwali","holi","eid mubarak","christmas","happy new year","दीपावली","दिवाली","होली","ईद","क्रिसमस","रक्षाबंधन","नववर्ष","शुभकामनाएं","शुभकामनाएँ"]
+    }
+  },
+  {
+    "id": 122, "topic": "National Day Greetings", "primary": "Personal & Social", "ad_type": "greeting",
+    "subcategories": {
+      "National Day Greetings": ["independence day","republic day","gandhi jayanti","स्वतंत्रता दिवस","गणतंत्र दिवस","गांधी जयंती"]
+    }
+  },
+  {
+    "id": 123, "topic": "Anniversary Celebration", "primary": "Personal & Social", "ad_type": "greeting",
+    "subcategories": {
+      "Anniversary Celebration": ["foundation day","silver jubilee","golden jubilee","centenary","स्थापना दिवस","रजत जयंती","स्वर्ण जयंती","शताब्दी"]
+    }
+  },
+  {
+    "id": 124, "topic": "Religious Events", "primary": "Religion & Community", "ad_type": "display",
+    "subcategories": {
+      "Religious Events": ["bhajan","kirtan","satsang","jagran","katha","भागवत कथा","कथा","भजन","कीर्तन","जागरण","सत्संग"]
+    }
+  },
+  {
+    "id": 125, "topic": "Religious Institutions", "primary": "Religion & Community", "ad_type": "display",
+    "subcategories": {
+      "Religious Institutions": ["temple","mosque","gurudwara","church","ashram","मंदिर","मस्जिद","गुरुद्वारा","चर्च","आश्रम"]
+    }
+  },
+  {
+    "id": 126, "topic": "Pilgrimage", "primary": "Travel & Tourism", "ad_type": "display",
+    "subcategories": {
+      "Pilgrimage": ["pilgrimage","hajj","umrah","char dham","तीर्थ यात्रा","तीर्थयात्रा","हज","उमराह","चार धाम"]
+    }
+  },
+  {
+    "id": 127, "topic": "Donation & Charity", "primary": "Community & CSR", "ad_type": "display",
+    "subcategories": {
+      "Donation & Charity": ["donation","donate","charity","fundraising","चंदा","दान","आर्थिक सहायता","सहयोग राशि"]
+    }
+  },
+  {
+    "id": 128, "topic": "NGO & Social Welfare", "primary": "Community & CSR", "ad_type": "display",
+    "subcategories": {
+      "NGO & Social Welfare": ["ngo","social welfare","community welfare","social service","समाज सेवा","समाज कल्याण","सामाजिक संस्था","जनकल्याण"]
+    }
+  },
+  {
+    "id": 129, "topic": "Community Events", "primary": "Religion & Community", "ad_type": "display",
+    "subcategories": {
+      "Community Events": ["community event","community conference","परिचय सम्मेलन","समाज सम्मेलन","महासभा"]
+    }
+  },
+  {
+    "id": 130, "topic": "Medical Camps", "primary": "Healthcare", "ad_type": "display",
+    "subcategories": {
+      "Medical Camps": ["health camp","medical camp","blood donation camp","eye camp","स्वास्थ्य शिविर","चिकित्सा शिविर","रक्तदान शिविर","नेत्र जांच शिविर","जांच शिविर"]
+    }
+  },
+  {
+    "id": 131, "topic": "Cultural Events", "primary": "Entertainment", "ad_type": "display",
+    "subcategories": {
+      "Cultural Events": ["cultural event","cultural festival","poetry festival","सांस्कृतिक कार्यक्रम","कवि सम्मेलन","मेला","महोत्सव"]
+    }
+  },
+  {
+    "id": 132, "topic": "Spiritual Services", "primary": "Religion & Community", "ad_type": "display",
+    "subcategories": {
+      "Spiritual Services": ["meditation","spiritual camp","spiritual retreat","ध्यान शिविर","आध्यात्मिक शिविर","आध्यात्मिक प्रवचन"]
+    }
+  },
+  {
+    "id": 133, "topic": "Newspaper Promotion", "primary": "Media", "ad_type": "promotional",
+    "subcategories": {
+      "Newspaper Promotion": ["newspaper subscription","subscribe to our newspaper","special edition","वार्षिक सदस्यता","अखबार की सदस्यता","विशेष संस्करण"]
+    }
+  },
+  {
+    "id": 134, "topic": "Media Promotion", "primary": "Media", "ad_type": "promotional",
+    "subcategories": {
+      "Media Promotion": ["news channel","radio station","digital media","youtube channel","न्यूज चैनल","रेडियो","डिजिटल मीडिया","यूट्यूब चैनल"]
+    }
+  },
+  {
+    "id": 135, "topic": "Product Launch", "primary": "Commercial Promotions", "ad_type": "promotional",
+    "subcategories": {
+      "Product Launch": ["product launch","new product","new model","new service","नया उत्पाद","नया मॉडल","नई सेवा","लॉन्च"]
+    }
+  },
+  {
+    "id": 136, "topic": "Grand Opening", "primary": "Commercial Promotions", "ad_type": "promotional",
+    "subcategories": {
+      "Grand Opening": ["grand opening","inauguration","new showroom","new branch","शुभारंभ","शुभारम्भ","उद्घाटन","नया शोरूम","नई शाखा"]
+    }
+  },
+  {
+    "id": 137, "topic": "Offers & Discounts", "primary": "Retail", "ad_type": "promotional",
+    "subcategories": {
+      "Offers & Discounts": ["discount","special offer","festival offer","clearance sale","exchange offer","mega sale","छूट","ऑफर","बंपर सेल","मेगा सेल","विशेष ऑफर"]
+    }
+  },
+  {
+    "id": 138, "topic": "Exhibition & Trade Fair", "primary": "Events & Exhibitions", "ad_type": "display",
+    "subcategories": {
+      "Exhibitions & Trade Fairs": ["exhibition","trade fair","business expo","book fair","industrial exhibition","प्रदर्शनी","व्यापार मेला","पुस्तक मेला","एक्सपो"]
+    }
+  },
+  {
+    "id": 139, "topic": "Awards & Recognition", "primary": "Corporate / Conglomerate", "ad_type": "corporate",
+    "subcategories": {
+      "Awards & Recognition": ["award winner","awards","ranking","certification","पुरस्कार","सम्मानित","रैंकिंग","प्रमाणन"]
+    }
+  },
+  {
+    "id": 140, "topic": "Corporate Branding", "primary": "Corporate / Conglomerate", "ad_type": "corporate",
+    "subcategories": {
+      "Corporate Branding": ["company profile","corporate campaign","brand awareness","corporate branding","कंपनी परिचय","ब्रांड प्रचार","कॉर्पोरेट"]
+    }
+  },
+  {
+    "id": 141, "topic": "CSR Campaign", "primary": "Community & CSR", "ad_type": "corporate",
+    "subcategories": {
+      "CSR Campaign": ["csr","corporate social responsibility","corporate welfare","सीएसआर","सामाजिक उत्तरदायित्व"]
+    }
+  },
+  {
+    "id": 142, "topic": "Sponsored Content", "primary": "Media", "ad_type": "advertorial",
+    "subcategories": {
+      "Sponsored Content": ["advertorial","sponsored content","sponsored article","sponsored feature","paid feature","प्रायोजित","प्रायोजित लेख","विज्ञापन आलेख"]
+    }
+  },
+  {
+    "id": 143, "topic": "Other Commercial Ads", "primary": "Other", "ad_type": "display",
+    "subcategories": {
+      "Other Commercial Ads": ["advertisement","commercial ad","paid advertisement","विज्ञापन","व्यावसायिक विज्ञापन"]
+    }
+  }
+]

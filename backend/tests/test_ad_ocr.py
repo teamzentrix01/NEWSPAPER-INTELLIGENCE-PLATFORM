@@ -5,6 +5,19 @@ from app import ad_ocr
 
 
 class AdOcrTest(unittest.TestCase):
+    def test_embedded_ocr_without_cli_runs_once_even_for_blank_crops(self):
+        from unittest.mock import patch
+        from pathlib import Path
+        with patch.object(Path, "is_file", return_value=True), \
+             patch.object(ad_ocr.shutil, "which", return_value=None), \
+             patch.object(ad_ocr, "_embedded_crop", return_value=[]) as embedded, \
+             patch.object(ad_ocr, "_run_paddle_on_image") as paddle:
+            result = ad_ocr.ocr_advertisement_crop(Image.new("RGB", (120, 60)), engine="auto")
+        embedded.assert_called_once()
+        paddle.assert_not_called()
+        self.assertEqual(result["ocr_raw"], "")
+        self.assertIsNone(result["ocr_confidence"])
+
     def test_noise_line_filters_masthead_and_rni(self):
         self.assertTrue(ad_ocr.is_noise_line("RNI NO. UPHIN/2021/80497"))
         self.assertTrue(ad_ocr.is_noise_line("Financial Express Delhi Edition"))

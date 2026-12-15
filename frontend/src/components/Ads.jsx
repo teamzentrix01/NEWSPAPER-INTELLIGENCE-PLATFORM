@@ -1,5 +1,5 @@
 "use client";
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import Link from "next/link";
 import { api } from "../lib/api";
 import { all, useRead, useSession, useExport } from "../lib/platform";
@@ -86,36 +86,24 @@ function adMetrics(a) {
   return { width, height, area, size };
 }
 
-export default function Ads({ initialTab }) {
+export default function Ads({ initialTab, paperId }) {
   const { user } = useSession(),
     [tab, setTab] = useState(initialTab),
-    [q, search] = useState(""),
-    [type, setType] = useState(""),
-    [primary, setPrimary] = useState(""),
-    [sub, setSub] = useState(""),
-    [color, setColor] = useState(""),
-    [publication, setPublication] = useState(""),
-    [edition, setEdition] = useState(""),
-    [pageNo, setPageNo] = useState(""),
-    [dateFrom, setDateFrom] = useState(""),
-    [dateTo, setDateTo] = useState(""),
-    [minArea, setMinArea] = useState(""),
-    [minConfidence, setMinConfidence] = useState(""),
-    [city, setCity] = useState(""),
-    [sort, order] = useState("confidence"),
     [selectedCompany, pickCompany] = useState(""),
     [selectedAd, pickAd] = useState(""),
     [edit, setEdit] = useState(emptyEdit),
     [note, setNote] = useState(""),
     [busySave, setBusySave] = useState(false),
+    [deleting, setDeleting] = useState(false),
+    [deleteMessage, setDeleteMessage] = useState(""),
     [version, refresh] = useState(0);
   const [data, err] = useRead(async () => {
     const [ads, companies] = await Promise.all([
-      all("advertisements"),
-      all("companies"),
+      all(paperId ? "advertisements?newspaper_id=" + encodeURIComponent(paperId) : "advertisements"),
+      paperId ? [] : all("companies"),
     ]);
     return { ads, companies };
-  }, [version]);
+  }, [version, paperId]);
   const [profile, profileError] = useRead(
     () => api("companies/" + selectedCompany),
     [selectedCompany, version],
@@ -128,70 +116,37 @@ export default function Ads({ initialTab }) {
   );
   const [exportPaper, msg, busy] = useExport();
   const companies = data?.companies || [],
-    ads = data?.ads || [],
+    ads = (data?.ads || []).filter((a) => a.status !== "deleted")
+      .sort((a, b) => paperId
+        ? a.page_number - b.page_number || a.bbox[1] - b.bbox[1] || a.bbox[0] - b.bbox[0] || a.id.localeCompare(b.id)
+        : (b.confidence || 0) - (a.confidence || 0)),
     index = new Map(companies.map((c) => [c.id, c]));
-  const matches = (v) => (v || "").toLowerCase().includes(q.toLowerCase());
-  const filtered = useMemo(() => {
-    const needle = q.toLowerCase();
-    const hit = (v) => (v || "").toLowerCase().includes(needle);
-    const byId = new Map(companies.map((c) => [c.id, c]));
-    return ads
-      .filter((a) => a.status !== "deleted")
-      .filter((a) => {
-        const issue = a.issue_date ? String(a.issue_date).slice(0, 10) : "";
-        return (
-          (!type || a.ad_type === type) &&
-          (!primary || a.primary_category === primary) &&
-          (!sub || a.sub_category === sub) &&
-          (!color || (a.color_mode || "") === color) &&
-          (!publication || (a.publication || "") === publication) &&
-          (!edition || (a.edition || "") === edition) &&
-          (!pageNo || String(a.page_number) === pageNo) &&
-          (!dateFrom || (issue && issue >= dateFrom)) &&
-          (!dateTo || (issue && issue <= dateTo)) &&
-          (!minArea || (a.area_sq_cm || 0) >= Number(minArea)) &&
-          (!minConfidence || (a.confidence || 0) >= Number(minConfidence) / 100) &&
-          (!city || city === byId.get(a.company_id)?.city) &&
-          (hit(a.advertiser) ||
-            hit(a.advertiser_raw) ||
-            hit(a.headline) ||
-            hit(a.publication) ||
-            hit(a.primary_category))
-        );
-      })
-      .sort((a, b) =>
-        sort === "confidence"
-          ? (b.confidence || 0) - (a.confidence || 0)
-          : sort === "area"
-            ? (b.area_sq_cm || 0) - (a.area_sq_cm || 0)
-            : (a.advertiser || "").localeCompare(b.advertiser || ""),
-      );
-  }, [
-    ads,
-    companies,
-    type,
-    primary,
-    sub,
-    color,
-    publication,
-    edition,
-    pageNo,
-    dateFrom,
-    dateTo,
-    minArea,
-    minConfidence,
-    city,
-    q,
-    sort,
-  ]);
-  const companyList = companies.filter(
-    (c) => matches(c.name) && (!city || city === c.city),
-  );
+  async function deleteAll() {
+    const ids = ads.map((ad) => ad.id);
+    if (!ids.length || deleting || !window.confirm(
+      "Permanently delete all " + ids.length + " advertisements from this " + (paperId ? "newspaper" : "workspace") + "? Newspapers and companies will be kept. This cannot be undone."
+    )) return;
+    setDeleting(true);
+    setDeleteMessage("");
+    try {
+      const result = await api("advertisements/bulk-delete", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids }),
+      });
+      pickAd("");
+      setDeleteMessage(result.deleted + " advertisements deleted.");
+      refresh((n) => n + 1);
+    } catch (error) {
+      setDeleteMessage(error.message);
+    } finally {
+      setDeleting(false);
+    }
+  }
   const exportIds =
     tab === "ads"
-      ? filtered.map((a) => a.paper_id)
+      ? ads.map((a) => a.paper_id)
       : ads
-          .filter((a) => companyList.some((c) => c.id === a.company_id))
+          .filter((a) => companies.some((c) => c.id === a.company_id))
           .map((a) => a.paper_id);
 
   function openAd(id) {
@@ -250,18 +205,23 @@ export default function Ads({ initialTab }) {
     }
   }
 
-  const unique = (key) =>
-    [...new Set(ads.map((a) => a[key]).filter(Boolean))].sort();
-
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold">Ad and company intelligence</h1>
+          <h1 className="text-xl font-bold">{paperId ? "Advertisement register" : "Ad and company intelligence"}</h1>
           <p className="mu text-sm">
-            Filter ads, correct extractions, and export Excel-ready registers
+            {paperId ? [ads[0]?.publication, ads.length + " advertisements"].filter(Boolean).join(" · ") : "Review ads, correct extractions, and export Excel-ready registers"}
           </p>
         </div>
+        <div className="flex flex-wrap items-center gap-2">
+        {tab === "ads" && <Link className="btn sec" href="/category-master">Category Master</Link>}
+        {tab === "ads" && user && user.role !== "viewer" && (
+          <button className="btn sec" style={{ color: "#b42318", borderColor: "#f4b4ae" }}
+            disabled={deleting || busySave || !ads.length} onClick={deleteAll}>
+            {deleting ? "Deleting…" : "Delete All (" + ads.length + ")"}
+          </button>
+        )}
         <button
           className="btn pri"
           disabled={!exportIds.length || busy || user?.role === "viewer"}
@@ -270,9 +230,14 @@ export default function Ads({ initialTab }) {
         >
           Export Excel
         </button>
+        </div>
       </div>
+      {tab === "ads" && deleteMessage && <p role="status">{deleteMessage}</p>}
       <div className="flex gap-2">
-        {["ads", "companies"].map((t) => (
+        {paperId ? <>
+          <Link className="btn sec" href={"/viewer?paper=" + paperId}>Page viewer</Link>
+          <Link className="btn sec" href="/ads">All advertisements</Link>
+        </> : ["ads", "companies"].map((t) => (
           <button
             key={t}
             className={"btn " + (tab === t ? "pri" : "sec")}
@@ -287,144 +252,6 @@ export default function Ads({ initialTab }) {
         ))}
       </div>
       <div className="card p-4 space-y-4">
-        <div className="flex flex-wrap gap-2">
-          <input
-            className="inp max-w-xs"
-            placeholder="Search client, publication, category"
-            aria-label="Search"
-            value={q}
-            onChange={(e) => search(e.target.value)}
-          />
-          {tab === "ads" && (
-            <>
-              <select
-                className="inp max-w-44"
-                aria-label="Publication"
-                value={publication}
-                onChange={(e) => setPublication(e.target.value)}
-              >
-                <option value="">All publications</option>
-                {unique("publication").map((v) => (
-                  <option key={v}>{v}</option>
-                ))}
-              </select>
-              <select
-                className="inp max-w-36"
-                aria-label="Edition"
-                value={edition}
-                onChange={(e) => setEdition(e.target.value)}
-              >
-                <option value="">All editions</option>
-                {unique("edition").map((v) => (
-                  <option key={v}>{v}</option>
-                ))}
-              </select>
-              <input
-                className="inp max-w-36"
-                type="date"
-                aria-label="Issue date from"
-                value={dateFrom}
-                onChange={(e) => setDateFrom(e.target.value)}
-              />
-              <input
-                className="inp max-w-36"
-                type="date"
-                aria-label="Issue date to"
-                value={dateTo}
-                onChange={(e) => setDateTo(e.target.value)}
-              />
-              <input
-                className="inp max-w-24"
-                placeholder="Page"
-                aria-label="Page"
-                value={pageNo}
-                onChange={(e) => setPageNo(e.target.value)}
-              />
-              <select
-                className="inp max-w-44"
-                aria-label="Primary category"
-                value={primary}
-                onChange={(e) => setPrimary(e.target.value)}
-              >
-                <option value="">All primary categories</option>
-                {unique("primary_category").map((v) => (
-                  <option key={v}>{v}</option>
-                ))}
-              </select>
-              <select
-                className="inp max-w-44"
-                aria-label="Sub category"
-                value={sub}
-                onChange={(e) => setSub(e.target.value)}
-              >
-                <option value="">All sub categories</option>
-                {unique("sub_category").map((v) => (
-                  <option key={v}>{v}</option>
-                ))}
-              </select>
-              <select
-                className="inp max-w-44"
-                aria-label="Ad type"
-                value={type}
-                onChange={(e) => setType(e.target.value)}
-              >
-                <option value="">All ad types</option>
-                {unique("ad_type").map((v) => (
-                  <option key={v}>{v}</option>
-                ))}
-              </select>
-              <select
-                className="inp max-w-40"
-                aria-label="Color mode"
-                value={color}
-                onChange={(e) => setColor(e.target.value)}
-              >
-                <option value="">Color / B&W</option>
-                <option>Color</option>
-                <option>Black and White</option>
-              </select>
-              <input
-                className="inp max-w-28"
-                placeholder="Min area cm²"
-                aria-label="Minimum area"
-                value={minArea}
-                onChange={(e) => setMinArea(e.target.value)}
-              />
-              <input
-                className="inp max-w-28"
-                placeholder="Min conf %"
-                aria-label="Minimum confidence"
-                value={minConfidence}
-                onChange={(e) => setMinConfidence(e.target.value)}
-              />
-            </>
-          )}
-          <select
-            className="inp max-w-40"
-            aria-label="City"
-            value={city}
-            onChange={(e) => setCity(e.target.value)}
-          >
-            <option value="">All cities</option>
-            {[...new Set(companies.map((c) => c.city).filter(Boolean))].map(
-              (c) => (
-                <option key={c}>{c}</option>
-              ),
-            )}
-          </select>
-          {tab === "ads" && (
-            <select
-              aria-label="Sort by"
-              className="inp max-w-44"
-              value={sort}
-              onChange={(e) => order(e.target.value)}
-            >
-              <option value="confidence">Confidence</option>
-              <option value="area">Area</option>
-              <option value="client">Client</option>
-            </select>
-          )}
-        </div>
         <div className="scroll-x">
           <table className="w-full min-w-[1600px] text-xs text-left border-collapse">
             <thead>
@@ -446,17 +273,17 @@ export default function Ads({ initialTab }) {
             </thead>
             <tbody>
               {tab === "ads"
-                ? filtered.map((a, i) => {
+                ? ads.map((a, i) => {
                     const { width, height, area, size } = adMetrics(a);
                     return (
                       <tr className="border-b bd align-top" key={a.id}>
                         <td className="py-2 px-2">{i + 1}</td>
                         <td className="px-2">{a.publication || "—"}</td>
-                        <td className="px-2">{a.edition || "—"}</td>
+                        <td className="px-2">{a.edition || "Needs review"}</td>
                         <td className="px-2 whitespace-nowrap">
-                          {fmtDate(a.issue_date)}
+                          {a.issue_date ? fmtDate(a.issue_date) : "Needs review"}
                         </td>
-                        <td className="px-2">{a.page_number ?? "—"}</td>
+                        <td className="px-2"><Link className="underline" href={"/viewer?paper=" + a.paper_id + "&page=" + a.page_id}>{a.page_number ?? "—"}</Link></td>
                         <td className="px-2 whitespace-nowrap">{size}</td>
                         <td className="px-2">{height ?? "—"}</td>
                         <td className="px-2">{width ?? "—"}</td>
@@ -475,7 +302,7 @@ export default function Ads({ initialTab }) {
                         <td className="px-2">{a.color_mode || "—"}</td>
                         <td className="px-2">{a.primary_category || "—"}</td>
                         <td className="px-2">{a.sub_category || "—"}</td>
-                        <td className="px-2">{noticeLabel(a.ad_type)}</td>
+                        <td className="px-2">{a.notice_label || noticeLabel(a.ad_type)}</td>
                         <td className="px-2 bg-yellow-100 font-semibold whitespace-nowrap">
                           {a.actual_ad_size ||
                             (width != null && height != null
@@ -485,7 +312,7 @@ export default function Ads({ initialTab }) {
                       </tr>
                     );
                   })
-                : companyList.map((c) => (
+                : companies.map((c) => (
                     <tr key={c.id} className="border-b bd">
                       <td className="py-2 px-2">
                         <button onClick={() => pickCompany(c.id)}>{c.name}</button>
@@ -500,9 +327,9 @@ export default function Ads({ initialTab }) {
             </tbody>
           </table>
         </div>
-        {!(tab === "ads" ? filtered : companyList).length && (
+        {!(tab === "ads" ? ads : companies).length && (
           <p className="empty">
-            {user ? "No matching records." : "Log in to view records."}
+            {user ? "No records yet." : "Log in to view records."}
           </p>
         )}
         {(err || msg || note) && <p role="status">{err || msg || note}</p>}
@@ -549,7 +376,7 @@ export default function Ads({ initialTab }) {
                     ["Color", detail.color_mode || detail.color],
                     ["Primary", detail.primary_category],
                     ["Sub category", detail.sub_category],
-                    ["Ad type", detail.ad_type],
+                    ["Ad type", detail.notice_label || noticeLabel(detail.ad_type)],
                     ["Size", detail.ad_size_display],
                     ["Actual size", detail.actual_ad_size],
                     [

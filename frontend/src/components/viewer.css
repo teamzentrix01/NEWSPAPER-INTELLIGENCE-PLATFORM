@@ -13,30 +13,12 @@
   .paperRail button { width:64px; }
 }
 .pageWithAds { position:relative; overflow:hidden; }
-.pageAdOutline { position:absolute; box-shadow:inset 0 0 0 2px #c56600; pointer-events:auto; }
-.pageAdOutline > span { position:absolute; top:0; left:0; background:#914800; color:white; padding:1px 4px; font:700 11px/15px system-ui,sans-serif; pointer-events:none; }
-.pageWithAds { cursor:crosshair; }
-.manualRegion { position:absolute; box-shadow:inset 0 0 0 2px #2563eb; pointer-events:none; }
-.manualRegion > span { position:absolute; top:0; left:0; background:#2563eb; color:white; padding:1px 4px; font:700 11px/15px system-ui,sans-serif; }
-.manualToolbar { display:flex; align-items:center; justify-content:flex-end; gap:10px; padding:10px 0; }
-.regionList { display:flex; flex-wrap:wrap; gap:5px; margin-right:auto; }
-.regionChip { border:1px solid #93c5fd; border-radius:999px; background:#eff6ff; color:#1d4ed8; padding:4px 8px; font-size:12px; }
-.manualResults { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:12px; }
-.manualResult { padding:14px; }
-.manualCrop { display:block; width:100%; max-height:360px; object-fit:contain; margin:8px 0 12px; background:#f8fafc; }
-.manualResult h2 { font-weight:700; margin-bottom:8px; }
-.manualResult .viewerText { white-space:pre-wrap; line-height:1.6; }
-.richElements { display:grid; gap:10px; margin:8px 0 12px; }
-.richElement { white-space:pre-wrap; font-family:"Nirmala UI","Noto Sans Devanagari",Mangal,system-ui,sans-serif; }
-.richElement.headline { font-size:1.45rem; font-weight:800; line-height:1.35; }
-.richElement.subheading { font-size:1.1rem; font-weight:700; line-height:1.5; }
-.richElement.paragraph { font-size:1rem; line-height:1.75; }
-.resizeHandle { position:absolute; width:12px; height:12px; border:2px solid #fff; background:#4338ca; border-radius:50%; padding:0; z-index:3; }
-.resizeHandle.lt { left:-6px; top:-6px; cursor:nwse-resize; }
-.resizeHandle.rt { right:-6px; top:-6px; cursor:nesw-resize; }
-.resizeHandle.lb { left:-6px; bottom:-6px; cursor:nesw-resize; }
-.resizeHandle.rb { right:-6px; bottom:-6px; cursor:nwse-resize; }
-.pageAdOutline > .boxActions { position:absolute; right:4px; top:4px; z-index:4; display:flex; gap:4px; pointer-events:auto; }
-.saveBox,.deleteBox { position:static; border:0; border-radius:4px; color:#fff; padding:3px 7px; font:600 11px/15px system-ui,sans-serif; cursor:pointer; }
-.saveBox { background:#4338ca; }
-.deleteBox { background:#b91c1c; }
+.pageAdOutline { position:absolute; box-shadow:inset 0 0 0 2px #ed7400,0 0 0 1px #fff; pointer-events:none; }
+.pageAdOutline > button { position:absolute; top:0; left:0; background:#9a4100; color:white; border-radius:0 0 5px 0; min-width:24px; padding:3px 6px; font:700 13px/18px system-ui,sans-serif; pointer-events:auto; cursor:pointer; }
+.pageAdOutline:focus-within, .pageAdOutline:hover { box-shadow:inset 0 0 0 4px #ed7400; }
+.adSummary { width:min(560px,94vw); margin:auto; max-height:88dvh; padding:20px; border:0; border-radius:16px; color:#17223e; background:white; }
+.adSummary::backdrop { background:rgba(15,23,42,.48); }
+.adSummaryCrop { display:block; width:100%; max-height:360px; object-fit:contain; margin:8px 0 12px; background:#f8fafc; }
+.adDetails > div { display:grid; grid-template-columns:minmax(110px,42%) 1fr; gap:12px; padding:10px 0; border-top:1px solid #e5eaf3; }
+.adDetails dt { color:#526281; font-size:.875rem; font-weight:600; }
+.adDetails dd { overflow-wrap:anywhere; line-height:1.65; }

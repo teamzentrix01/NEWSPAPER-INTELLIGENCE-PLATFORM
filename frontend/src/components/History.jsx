@@ -163,6 +163,10 @@ export default function History() {
         const result = await api("newspapers/" + paper.id + "/categories");
         if (!active) return;
         setCounts(result);
+        if (state?.status === "cancelled") {
+          setStatus("Processing stopped when a newer upload started.");
+          return;
+        }
         if (state?.status === "failed") {
           setStatus(
             "Processing failed. " +

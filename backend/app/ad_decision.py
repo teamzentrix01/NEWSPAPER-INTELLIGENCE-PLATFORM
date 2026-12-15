@@ -4,67 +4,14 @@ from __future__ import annotations
 
 import re
 
-# Explicit paid / promotional cues (strong alone when layout is plausible).
-EXPLICIT_AD = re.compile(
-    r"(?:"
-    r"^\s*(?:advertisement|advertorial|sponsored(?:\s+content)?|विज्ञापन)\b"
-    r"|\b(?:buy now|book now|shop now|order now|apply now|apply online|"
-    r"call now|whatsapp(?:\s+us)?|free trial|limited period offer|"
-    r"special offer|festival offer|hurry(?:\s+up)?|"
-    r"admissions?\s+open|enrol(?:l)?ments?\s+open|"
-    r"walk[\s-]?in\s+interview|vacancies?\s+(?:available|open)|"
-    r"tender\s+notice|e[\s-]?tender|expression of interest|"
-    r"public notice|sale notice|auction notice|"
-    r"sarfaesi|demand notice|npa|immovable property auction|"
-    r"pledged gold auction|personal guarantor|"
-    r"for sale|to let|wanted)\b"
-    r"|अभी\s*(?:खरीदें|बुक\s*करें)|विशेष\s*ऑफर|प्रवेश\s*प्रारंभ|"
-    r"बिक्री\s*के\s*लिए|निविदा|सार्वजनिक\s*सूचना"
-    r")",
-    re.I,
-)
-
-PROMOTION = re.compile(
-    r"\b(?:discount|offer|emi|loan|insurance|showroom|dealer|launch|"
-    r"inauguration|brochure|prospectus|internship|"
-    r"recruitment|vacanc(?:y|ies)|admission|mba|b\.?tech|"
-    r"flat|apartment|villa|sq\.?\s*ft|plot|"
-    r"clinic|hospital|dental|medical|healthcare|doctor)\b|"
-    r"छूट|ऑफर|शोरूम|भर्ती|रिक्ति|प्रवेश|फ्लैट|अस्पताल|हॉ?स्पिटल|क्लिनिक|"
-    r"ट्रॉ?मा\s*सेंटर|डॉ\.",
-    re.I,
-)
-
-CONTACT_CTA = re.compile(
-    r"(?:"
-    r"\b(?:call(?:\s+us)?|contact(?:\s+us)?|whatsapp|sms|email(?:\s+us)?|"
-    r"visit(?:\s+us)?|www\.|http|apply|register|send\s+(?:cv|resume))\b"
-    r"|संपर्क\s*करें|सम्पर्क\s*करें"
-    r"|(?<!\d)(?:\+?91[\s-]*)?[6-9]\d{9}(?!\d)"
-    r"|[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}"
-    r")",
-    re.I,
-)
-
-PAID_NOTICE = re.compile(
-    r"\b(?:tender|rfp|eoi|sarfaesi|ibc|nclat|nclt|liquidator|"
-    r"resolution professional|secured creditor|public announcement|"
-    r"gazette|notification|auction)\b|निविदा|नीलामी",
-    re.I,
-)
-
-BRANDISH = re.compile(
-    r"\b(?:limited|ltd\.?|pvt\.?\s*ltd\.?|llp|bank|university|institute|"
-    r"college|hospital|authority|corporation|corp\.?)\b",
-    re.I,
-)
+from . import ad_master
 
 # Editorial / news body that should rarely be ads even with phones/offers.
 EDITORIAL_NEGATIVE = re.compile(
     r"(?:"
     r"\b(?:said|according to|reported|reports|sources said|"
-    r"minister|spokesperson|police said|court observed|"
-    r"in an interview|the government|parliament|"
+    r"spokesperson|police said|court observed|"
+    r"in an interview|parliament|"
     r"stock market|sensex|nifty|rupee|crude|"
     r"by our correspondent|op[\s-]?ed|editorial|"
     r"continued on page|see page)\b"
@@ -80,11 +27,11 @@ MASTHEAD = re.compile(
     re.I,
 )
 
-# Full publication imprint / RNI box (often a paid house notice with phones).
+# Reject publication imprints even when they include contact details.
 IMPRINT_PANEL = re.compile(
     r"(?:"
     r"\bRNI\s*NO\.?\b|\bUPHIN/\d+/\d+\b|"
-    r"printed\s+and\s+published|publisher|printer|"
+    r"printed\s+and\s+published|publisher and printer|"
     r"प्रकाशक|मुद्रक"
     r")",
     re.I,
@@ -117,178 +64,224 @@ def looks_like_ocr_line_fragment(text, bbox=None, page=None):
     return False
 
 
-def looks_like_classified_block(text):
-    words = _words(text)
-    if not (3 <= len(words) <= 40):
-        return False
-    return bool(
-        CONTACT_CTA.search(text)
-        and (
-            PROMOTION.search(text)
-            or PAID_NOTICE.search(text)
-            or re.search(r"\b(?:rs\.?|₹)\s*\d", text, re.I)
-            or EXPLICIT_AD.search(text)
-        )
-    )
+# These are independent signals. A topic match, a phone number or a
+# photograph by itself is never enough to create an automatic outline.
+DIRECT_CONTACT = re.compile(
+    r"(?<!\d)(?:\+?91[ -]?)?[6-9]\d{4}[ -]?\d{5}(?!\d)|"
+    r"(?<!\d)(?:0\d{2,4}[- ]?\d{6,8}|1800[- ]?\d{3}[- ]?\d{4})(?!\d)|"
+    r"\b(?:www\.|https?://)|[\w.+-]+@[\w.-]+\.\w{2,}|"
+    r"(?:संपर्क|सम्पर्क|फोन|मोबाइल)\s*[:\-]?\s*\d{6,}", re.I,
+)
+NEWS_CONTEXT = re.compile(
+    r"उन्होंने\s*(?:कहा|बताया)|कहा\s*कि|बताया\s*कि|संवाददाता|सम्पादकीय|पत्रकारों|पुलिस\s*ने|"
+    r"रिपोर्टर|सम्पादक|संपादक|प्रदर्शनकारियों|ज्ञापन\s*सौंपा|"
+    r"बधाई\s*दी|शुभकामना[एऐ][ंँ]?\s*दी|जायजा\s*लिया|बैठक\s*हुई|आयोजित\s*(?:किया|हुआ)|"
+    r"भर्ती\s*(?:करा|किया)|घायल|की\s*मौत|ने\s*(?:दौरा|निरीक्षण|उद्घाटन|आरोप|मांग|दावा)|"
+    r"(?:निविदा|नीलामी|भर्ती|चुनाव)\s*(?:में\s*(?:घोटाला|धांधली)|को\s*लेकर)|"
+    r"संबोधित\s*करते|सभा\s*को\s*संबोधित|अपील\s*की|खुशी\s*जताई|जताई\s*खुशी|"
+    r"\b(?:correspondent|news desk|bureau report|reporter|editor in chief|press conference|press meeting|"
+    r"announced|visited|inaugurated|was admitted|was arrested|accused|addressed the|urged voters|"
+    r"alleged|congratulated|according to|died|injured)\b", re.I,
+)
+NOTICE_HEADING = re.compile(
+    r"(?:^|\n)\s*(?:आवश्यक\s*सूचना|सार्वजनिक\s*सूचना|आम\s*सूचना|नाम\s*परिवर्तन|"
+    r"निविदा\s*सूचना|नीलामी\s*सूचना|शुद्धि\s*पत्र|बेदखली|न्यायालय|गुमशुदगी|"
+    r"(?:public|sale|auction|tender|legal|demand|possession|cancellation)\s+notice\b|"
+    r"notice inviting|corrigendum|(?:un)?audited financial results|in the court of)", re.I
+)
+NOTICE_TERMS = re.compile(
+    r"\b(?:hereby|undersigned|last date|deadline|invites?|invited|due date|bid submission|"
+    r"bids?|emd|tender (?:no|id)|authori[sz]ed officer|secured creditor|notice is given|reserve price|"
+    r"quarter ended|year ended|pursuant to|vide affidavit|henceforth|objections? within|"
+    r"changed my name|formerly known|hereinafter|shall be known|no longer responsible)\b|"
+    r"सूचित\s*(?:किया|करना)|एतद्द्वारा|सर्वसाधारण|अंतिम\s*(?:तिथि|तारीख|दिनांक)|"
+    r"आमंत्रित|धरोहर\s*राशि|निविदा\s*(?:संख्या|क्रमांक)|हस्ताक्षरकर्ता|आपत्ति\s*(?:हो|दर्ज)|"
+    r"नाम[\s\S]{1,100}?बदलकर|नाम\s*से\s*जाना|शपथ\s*पत्र|की\s*जाती\s*है|समाप्त\s*तिमाही", re.I
+)
+ACTION = re.compile(
+    r"\b(?:(?:buy|book|shop|order|apply|call|register|enrol[l]?|visit|subscribe|donate|join)"
+    r"\s+(?:now|online|today|us)|book (?:your |an )?(?:appointment|test drive)|"
+    r"contact us|send (?:your )?(?:cv|resume)|admissions? open|"
+    r"walk[ -]in interview|we are hiring|whatsapp us|call for (?:details|appointments?))\b|"
+    r"(?:संपर्क|सम्पर्क|कॉल|फोन|बुक|आवेदन|पंजीकरण|रजिस्ट्रेशन|दान)\s*करें|"
+    r"अभी\s*(?:खरीदें|आएं|पाएं|जुड़ें)|लाभ\s*उठा[एय]|प्रवेश\s*(?:प्रारंभ|शुरू|खुले)|"
+    r"दाखिल[ेा]\s*(?:शुरू|जारी)|आज\s*ही\s*(?:आएं|खरीदें|मिलें)|ऑर्डर\s*करें", re.I
+)
+OFFER = re.compile(
+    r"\b(?:special offer|limited time|festival offer|flat \d+|free trial|free consultation|"
+    r"starting (?:from|at)|mega sale|clearance sale|discount|buy one get one|cashback|"
+    r"no cost emi|zero down payment|free delivery|limited seats|grand opening)\b|"
+    r"\d+\s*%\s*(?:off\b|तक|छूट|डिस्काउंट)|(?:₹|Rs\.?)\s*\d+|"
+    r"विशेष\s*ऑफर|बंपर\s*छूट|मुफ्त\s*(?:जांच|परामर्श|डिलीवरी)|नि[ः:]?शुल्क|"
+    r"फ्री\s*(?:जांच|होम डिलीवरी)|सीमित\s*सीट|आकर्षक\s*(?:छूट|ऑफर)|मात्र\s*₹", re.I
+)
+BRAND = re.compile(
+    r"\b(?:limited|ltd|pvt|llp|inc|authori[sz]ed dealer|showroom|branch|exclusive store|"
+    r"distributor|established|since \d{4}|iso certified|our services)\b|"
+    r"प्रा\.?\s*लि|लिमिटेड|अधिकृत\s*(?:विक्रेता|डीलर)|हमारी\s*सेवाएं|शाखा|शोरूम", re.I
+)
+SERVICE_DETAIL = re.compile(
+    r"\b(?:mbbs|dmrd|radiologist|consultant|surgeon|advanced dental care|24x7|"
+    r"opening hours|appointments?|emergency services|registration open|services available)\b|"
+    r"विशेषज्ञ|सर्जन|अपॉइंटमेंट|परामर्श|उपलब्ध|सुविधाएं|इलाज|खुलने\s*का\s*समय|"
+    r"\d{1,2}[:.]\d\d\s*[ap]m|24\s*[/×x]\s*7", re.I
+)
+SIGNED = re.compile(
+    r"(?:निवेदक|सौजन्य|शुभेच्छु|प्रेषक|प्रार्थी|आयोजक|प्रायोजक|शोकाकुल|शोक संतप्त|"
+    r"समस्त परिवार|सपरिवार|की ओर से|दर्शनाभिलाषी|विनीत|सादर आमंत्रित|सादर निमंत्रण|"
+    r"जारीकर्ता|जनहित में जारी|प्रकाशित द्वारा)|"
+    r"\b(?:issued by|sponsored by|with best wishes|best compliments|warm regards|"
+    r"organised by|organized by|bereaved family|grieving family|published by|cordially invited)\b", re.I
+)
+GREETING = re.compile(
+    r"शुभकामना|हार्दिक\s*बधाई|बहुत\s*बहुत\s*बधाई|हार्दिक\s*स्वागत|अभिनंदन|मुबारक|"
+    r"श्रद्धांजलि|सादर नमन|हार्दिक धन्यवाद|आभार|"
+    r"\b(?:happy|greetings|congratulations|warm welcome|best wishes|heartfelt tribute)\b", re.I
+)
+ELECTION_APPEAL = re.compile(
+    r"वोट\s*(?:दें|दीजिए|देकर)|मत\s*देकर|विजयी\s*बना|बटन\s*दबाकर|"
+    r"\b(?:vote for|cast your vote for|elect your|join our party)\b", re.I
+)
+CLASSIFIED_INTENT = re.compile(
+    r"\b(?:for sale|to let|for rent|for lease|wanted|required|seeking|vacancies|vacancy|"
+    r"lost my|missing since|looking for|staff needed|walk[ -]in|send biodata)\b|"
+    r"चाहिए|आवश्यकता है|किरा[यए]े?\s*पर|बिकाऊ|बिक्री हेतु|योग्य वर|योग्य वधू|"
+    r"खो ग[यई]|गुम हो|मिलने पर|सूचना दें|रिक्त पद|आवेदन आमंत्रित", re.I
+)
+PAID_LABEL = re.compile(
+    r"^\s*(?:advertisement|advertorial|paid feature|sponsored (?:content|feature|article)|"
+    r"प्रायोजित (?:लेख|सामग्री)|विज्ञापन आलेख)(?:\s|$|[:|])", re.I)
+SCHEDULE = re.compile(
+    r"\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|दिनांक|स्थान\s*[:\-]|समय\s*[:\-]|"
+    r"(?:प्रातः|सायं|बजे)|\b(?:venue|date|time)\s*[:\-]|\d\s*(?:am|pm)\b", re.I)
+
+
+def _commercial_score(text, visual_score, signals):
+    """Return a score and evidence for one bounded region, including text-only classifieds."""
+    body = (text or "").strip()
+    # Product logos may include "by <brand>". Only allow that form inside
+    # a verified display offer, keeping reporter credits and news exclusions.
+    if (not body or IMPRINT_PANEL.search(body)
+            or (BYLINE.search(body) and ("display_offer" not in signals
+                or re.search(r"\b(?:written by|reporter|correspondent)\b", body, re.I)))):
+        return 0, "No usable advertising copy"
+    topic = ad_master.match(body)
+    key = topic.topic_id if topic else None
+    ids = topic.topics if topic else frozenset()
+    ad_type = topic.ad_type if topic else None
+    political = key in ad_master.POLITICAL or ad_type == "political"
+    notice = bool(ids & ad_master.NOTICES) or ad_type in {
+        "legal_notice", "public_notice", "financial_notice", "auction", "sale_notice", "tender",
+    }
+    if MASTHEAD.search(body) and 133 not in ids:
+        return 0, "Publication masthead"
+    if NEWS_CONTEXT.search(body) or EDITORIAL_NEGATIVE.search(body):
+        return 0, "News or reported speech"
+    if topic and topic.keyword_only:
+        return 0, "Only a topic keyword, without supporting copy"
+    if len(re.findall(r"[a-zA-Z\u0904-\u0939]", body)) < 6:
+        return 0, "OCR fragment"
+
+    words = len(body.split())
+    compact = words <= 70
+    layout = visual_score >= .45 or bool({"printed_frame", "yolo_advertisement"} & set(signals))
+    contact = bool(DIRECT_CONTACT.search(body))
+    action = bool(ACTION.search(body))
+    offer = bool(OFFER.search(body))
+    brand = bool(BRAND.search(body))
+    service = bool(SERVICE_DETAIL.search(body))
+    signed = bool(SIGNED.search(body))
+    heading = bool(NOTICE_HEADING.search(body))
+    formal = bool(NOTICE_TERMS.search(body))
+    schedule = bool(SCHEDULE.search(body))
+    if topic:
+        signals.append(f"topic:{key}")
+    for present, label in ((layout, "layout"), (contact, "direct_contact"), (action, "call_to_action"),
+                           (offer, "promotion"), (brand, "branding"), (service, "service_detail"),
+                           (signed, "signature"), (heading, "notice_heading"), (formal, "formal_terms")):
+        if present:
+            signals.append(label)
+
+    if PAID_LABEL.search(body) and words >= 4:
+        return .95, "Explicit paid placement"
+    if (heading or notice) and (
+        formal or (heading and (contact or schedule or words >= 12))
+        or (88 in ids and 87 in ids) or (90 in ids and heading and words >= 5)
+    ):
+        return .91, "Notice heading or subject with formal terms"
+    if (notice or ad_type == "lost_found") and contact and (CLASSIFIED_INTENT.search(body) or signed):
+        return .86, "Personal notice with contact"
+    # A printed creative can have long OCR (qualifications, hours, addresses).
+    # A grid or an editorial column covering part of it has no such boundary.
+    bounded = bool({"visual_image", "printed_frame"} & set(signals))
+    if bounded and topic and not political and contact and (service or brand or action):
+        return .9, "Bounded business panel with contact and service details"
+    if not compact and not (action or signed or (offer and bounded)):
+        return 0, "Long prose without promotional intent"
+
+    if (political or ids & ad_master.POLITICAL) and ELECTION_APPEAL.search(body) and words >= 4:
+        return .9, "Direct election appeal"
+    if ad_type in {"greeting", "tribute", "obituary", "political"} or ids & (
+        ad_master.GREETINGS | ad_master.MEMORIALS | ad_master.POLITICAL
+    ):
+        if GREETING.search(body) and (signed or (layout and words >= 5 and "\n" in body)):
+            return .88, "Signed or typeset greeting"
+        if (ids & ad_master.MEMORIALS or ad_type == "obituary") and (
+            signed or (schedule and (layout or contact or "\n" in body))
+        ):
+            return .9, "Family announcement with signature or service details"
+    if political:
+        if (signed and (schedule or action or (layout and "\n" in body))) or (
+            action and contact and layout and "\n" in body
+        ):
+            return .87, "Sponsored political announcement"
+        return 0, "Political reference without an appeal or sponsor"
+    if topic and signed and (schedule or action or contact or (layout and words >= 6)):
+        return .87, "Signed invitation or campaign"
+    classified = ids & ad_master.CLASSIFIEDS or ad_type in {"classified", "matrimonial", "recruitment"}
+    if (classified or not topic) and CLASSIFIED_INTENT.search(body) and (contact or action or formal):
+        return .88, "Classified subject and response instructions"
+    if ids & {51, 74, 78} and formal and (schedule or contact):
+        return .88, "Applications invited with deadline or contact"
+    if ids & {124, 126, 129, 130, 131, 132, 138} and schedule and (offer or contact or action):
+        return .86, "Advertised event with schedule"
+    if action and (contact or offer or topic and (words >= 3 or layout)):
+        return .9, "Commercial call to action"
+    if topic and offer and (contact or brand or layout or service or len(ids) > 1):
+        return .88, "Product or service with promotional offer"
+    if topic and contact and compact and (brand or service or bounded or
+            ("\n" in body and words >= 4) or re.search(r"\b(?:call|contact|whatsapp)\b|संपर्क|सम्पर्क", body, re.I)):
+        return .86, "Business listing with direct contact"
+    if topic and layout and service and compact and "\n" in body:
+        return .81, "Service panel with descriptive copy"
+    if not topic and action and words >= 4 and re.search(r"\b(?:buy|book|shop|order) now\b", body, re.I):
+        return .83, "Direct purchase invitation"
+    return 0, "Insufficient commercial evidence"
+
+
+def commercial_evidence(text, *, visual_score=0, visual_signals=None):
+    return bool(_commercial_score(text, visual_score, list(visual_signals or ()))[0])
 
 
 def score_advertisement(text, *, bbox=None, page=None, kind=None, visual_score=0.0, visual_signals=None):
-    """Return (label, confidence, reason, signals).
-
-    label is one of: advertisement | editorial | uncertain
-    """
-    body = (text or "").strip()
-    signals = list(visual_signals or [])
-    visual_score = float(visual_score or 0.0)
-    if visual_score >= 0.35:
-        signals.append("visual_panel")
-
-    # YOLO Stage-B Advertisement class is authoritative when present.
-    if "yolo_advertisement" in signals and visual_score >= 0.45:
-        return (
-            "advertisement",
-            min(0.95, max(0.75, visual_score)),
-            "YOLO crop classifier labeled Advertisement",
-            signals,
-        )
-
-    # Image-heavy / low-OCR creatives: visual evidence can stand alone.
-    if not body:
-        if visual_score >= 0.42 or (kind == "image" and visual_score >= 0.28):
-            return (
-                "advertisement",
-                min(0.84, 0.55 + visual_score * 0.4),
-                "Visual advertisement panel with little/no OCR text",
-                signals + ["image_heavy"],
-            )
-        if kind == "image" and visual_score >= 0.18:
-            return (
-                "uncertain",
-                0.55,
-                "Possible visual ad; needs review",
-                signals + ["uncertain_image"],
-            )
-        return "editorial", 0.9, "Empty region without visual ad cues", signals + ["empty"]
-
-    # Short masthead chrome only — full RNI imprint panels are handled below.
-    if MASTHEAD.search(body) and len(_words(body)) <= 20 and not CONTACT_CTA.search(body):
-        return "editorial", 0.9, "Masthead / publication chrome", signals + ["masthead"]
-    if BYLINE.search(body) and len(_words(body)) <= 12:
-        return "editorial", 0.85, "Byline", signals + ["byline"]
-
-    editorial = bool(EDITORIAL_NEGATIVE.search(body))
-    if editorial:
-        signals.append("editorial_language")
-
-    explicit = bool(EXPLICIT_AD.search(body))
-    promotion = bool(PROMOTION.search(body))
-    contact = bool(CONTACT_CTA.search(body))
-    notice = bool(PAID_NOTICE.search(body))
-    brand = bool(BRANDISH.search(body))
-    imprint = bool(IMPRINT_PANEL.search(body))
-    if explicit:
-        signals.append("explicit_ad_language")
-    if promotion:
-        signals.append("promotional_language")
-    if contact:
-        signals.append("contact_or_cta")
-    if notice:
-        signals.append("paid_notice")
-    if brand:
-        signals.append("org_branding")
-    if imprint:
-        signals.append("imprint_panel")
-
-    fragment = looks_like_ocr_line_fragment(body, bbox=bbox, page=page)
-    classified = looks_like_classified_block(body)
-    if classified:
-        signals.append("classified_pattern")
-
-    # Compact RNI / publisher imprint with contact is its own notice panel.
-    if imprint and contact and not editorial and len(_words(body)) <= 120:
-        if visual_score >= 0.35 or len(_words(body)) >= 18:
-            return (
-                "advertisement",
-                0.78,
-                "Publication imprint / RNI notice panel",
-                signals,
-            )
-
-    # Hard negatives: journalistic prose that only happens to mention hospitals/phones.
-    if editorial and not explicit and not notice and visual_score < 0.5:
-        return (
-            "editorial",
-            0.8,
-            "Editorial/news language with incidental commercial tokens",
-            signals,
-        )
-
-    # Phone / offer / company alone is never enough — unless strong visual panel.
-    if contact and not (explicit or notice or (promotion and brand) or classified):
-        if visual_score >= 0.45:
-            return (
-                "advertisement",
-                0.72,
-                "Contact details on a strong visual advertisement panel",
-                signals,
-            )
-        if not (promotion and contact and len(_words(body)) <= 45 and not editorial):
-            return (
-                "editorial",
-                0.75,
-                "Contact details without paid-ad supporting evidence",
-                signals,
-            )
-
-    if promotion and not (explicit or notice or contact or classified) and visual_score < 0.4:
-        return (
-            "editorial",
-            0.72,
-            "Promotional word without call-to-action or paid-notice evidence",
-            signals,
-        )
-
-    if fragment and not (
-        explicit or notice or classified or (promotion and contact and brand) or visual_score >= 0.45
-    ):
-        return (
-            "editorial",
-            0.7,
-            "OCR line fragment lacks multi-signal advertisement evidence",
-            signals + ["ocr_line_fragment"],
-        )
-
-    # Positive paths.
-    if explicit and not editorial:
-        return "advertisement", 0.9, "Explicit advertisement / paid-notice language", signals
-    if explicit and editorial and (contact or notice):
-        return "advertisement", 0.78, "Explicit ad cue outweighs weak editorial tokens", signals
-    if notice and (contact or brand or explicit or "section" in body.casefold()):
-        return "advertisement", 0.86, "Paid public/tender/auction notice", signals
-    if notice and len(_words(body)) >= 12:
-        return "advertisement", 0.8, "Structured paid notice", signals
-    if classified:
-        return "advertisement", 0.82, "Compact classified advertisement pattern", signals
-    if promotion and contact and brand and not editorial:
-        return "advertisement", 0.8, "Promotion + contact + organization branding", signals
-    if promotion and contact and not editorial and len(_words(body)) <= 60:
-        return "advertisement", 0.74, "Promotion with commercial call-to-action", signals
-    if visual_score >= 0.5 and (promotion or brand or contact or len(_words(body)) <= 40):
-        return (
-            "advertisement",
-            min(0.82, 0.55 + visual_score * 0.35),
-            "Visual creative with supporting branding/promo text",
-            signals,
-        )
-    if visual_score >= 0.55 and not editorial:
-        return (
-            "uncertain",
-            0.6,
-            "Strong visual panel with ambiguous text; needs review",
-            signals,
-        )
-
-    return "editorial", 0.65, "Insufficient advertisement evidence", signals
+    signals = list(visual_signals or ())
+    visual_score = float(visual_score or 0)
+    # Isolated visual proposals can be passed to crop OCR. Final classification
+    # always supplies the page context, including for external model results.
+    if not page and "page_layout" not in signals and kind == "image" and visual_score >= .35:
+        if not text or IMPRINT_PANEL.search(text):
+            return "advertisement", .55, "Visual proposal awaiting crop verification", signals
+    score, reason = _commercial_score(text, visual_score, signals)
+    if not score:
+        return "editorial", .8, reason, signals
+    if (looks_like_ocr_line_fragment(text, bbox, page)
+            and not {"layout", "direct_contact", "call_to_action", "formal_terms", "signature", "promotion"} & set(signals)
+            and not ELECTION_APPEAL.search(text) and not PAID_LABEL.search(text)
+            and not NOTICE_HEADING.search(text)):
+        return "editorial", .75, "Isolated text fragment", signals
+    if "display_offer" not in signals and looks_like_merged_editorial_region(text, bbox, page, signals):
+        return "editorial", .8, "Merged editorial columns", signals
+    return "advertisement", score, reason, signals
 
 
 def is_advertisement_candidate(text, *, bbox=None, page=None, kind=None, visual_score=0.0, visual_signals=None):
@@ -313,15 +306,12 @@ def is_advertisement_candidate(text, *, bbox=None, page=None, kind=None, visual_
 def looks_like_merged_editorial_region(text, bbox=None, page=None, visual_signals=None):
     """Detect a wide prose region that likely swallowed adjacent articles.
 
-    This is a final safety gate, after candidate generation. It deliberately
-    does not reject YOLO-confirmed crops or compact paid notices; it targets
-    broad visual panels whose OCR contains several ordinary news lines.
+    Apply this to both heuristic and model-proposed regions.
     """
     body = (text or "").strip()
     if not body or not bbox or not page or not page.get("width"):
         return False
-    signals = set(visual_signals or [])
-    if "yolo_advertisement" in signals:
+    if NOTICE_HEADING.search(body) or NOTICE_TERMS.search(body) or PAID_LABEL.search(body):
         return False
     words = [word for word in re.split(r"\s+", body) if word]
     width_fraction = (float(bbox[2]) - float(bbox[0])) / max(1.0, float(page["width"]))
@@ -356,7 +346,8 @@ def filter_duplicate_ad_findings(findings, regions):
         if finding.category != "advertisement":
             kept.append(finding)
             continue
-        boxes = [regions[i].get("bbox") for i in finding.blocks if i < len(regions)]
+        boxes = [regions[i]["bbox"] for i in finding.blocks
+                 if 0 <= i < len(regions) and regions[i].get("bbox")]
         if not boxes:
             kept.append(finding)
             continue

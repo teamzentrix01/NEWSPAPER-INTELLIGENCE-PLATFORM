@@ -5,7 +5,7 @@ import json
 from typing import Literal
 import httpx
 from pydantic import BaseModel, Field, ConfigDict
-from . import ad_decision, ad_intelligence
+from . import ad_decision, ad_intelligence, ad_master
 
 
 class Contact(BaseModel):
@@ -37,6 +37,15 @@ class Finding(BaseModel):
             "obituary",
             "legal_notice",
             "government_notification",
+            "political",
+            "greeting",
+            "tribute",
+            "matrimonial",
+            "auction",
+            "financial_notice",
+            "lost_found",
+            "promotional",
+            "corporate",
             "other",
         ]
         | None
@@ -118,71 +127,35 @@ def _ad_finding(index, text, decision):
 def enforce_advertisement_gate(finding, region, page=None):
     """Reconcile advertisement labels with the multi-signal + visual gate."""
     text = region.get("text") or ""
-    if finding.category == "advertisement" and ad_decision.looks_like_merged_editorial_region(
-        text,
-        bbox=region.get("bbox"),
-        page=page,
-        visual_signals=region.get("visual_signals"),
-    ):
-        return finding.model_copy(
-            update={
-                "category": "regular_news",
-                "advertiser": None,
-                "ad_type": None,
-                "brand": None,
-                "product": None,
-                "offer": None,
-                "call_to_action": None,
-                "industry": None,
-                "subcategory": None,
-                "contacts": [],
-                "reason": "Wide dense region rejected as a merged editorial block",
-                "confidence": min(0.65, finding.confidence),
-                "score": min(45, finding.score),
-            }
-        )
     decision = ad_decision.is_advertisement_candidate(
         text,
         bbox=region.get("bbox"),
         page=page,
         kind=region.get("kind"),
         visual_score=region.get("visual_score", 0),
-        visual_signals=region.get("visual_signals"),
+        visual_signals=[*(region.get("visual_signals") or ()), "page_layout"],
     )
-    if finding.category == "advertisement":
-        if decision["is_advertisement"] or decision.get("uncertain"):
-            return finding.model_copy(
-                update={
-                    "confidence": min(
-                        finding.confidence,
-                        decision["confidence"] + (0.05 if decision["is_advertisement"] else 0),
-                    )
-                    if finding.confidence
-                    else decision["confidence"],
-                    "reason": finding.reason or decision["reason"],
-                }
-            )
-        return finding.model_copy(
-            update={
-                "category": "regular_news",
-                "advertiser": None,
-                "ad_type": None,
-                "brand": None,
-                "product": None,
-                "offer": None,
-                "call_to_action": None,
-                "industry": None,
-                "subcategory": None,
-                "contacts": [],
-                "reason": decision["reason"],
-                "confidence": min(0.7, decision["confidence"]),
-                "score": 45,
-            }
-        )
-    # Promote strong visual/text candidates even if the upstream model said news.
-    if decision["is_advertisement"]:
-        return _ad_finding(finding.blocks[0], text, decision)
-    return finding
+    if not decision["is_advertisement"]:
+        if finding.category == "advertisement":
+            return _news_finding(finding.blocks[0], text, decision["reason"])
+        return finding
+    if finding.category != "advertisement":
+        # Keep an explicit editorial classification unless independent evidence
+        # supports a paid placement. This also avoids reviving suppressed duplicates.
+        if finding.category == "regular_news" and decision["confidence"] >= .9 and (
+            "layout" in decision["signals"] or "notice_heading" in decision["signals"]
+        ) and not finding.reason.startswith("Duplicate advertisement"):
+            return _ad_finding(finding.blocks[0], text, decision)
+        return finding
+    # Apply the same taxonomy to accepted cloud findings and offline results.
+    update = {
+        "confidence": min(finding.confidence or decision["confidence"], decision["confidence"] + .05),
+        "reason": finding.reason or decision["reason"],
+    }
+    topic = ad_master.match(text)
+    if topic:
+        update.update(industry=topic.primary, subcategory=topic.subcategory, ad_type=topic.ad_type)
+    return finding.model_copy(update=update)
 
 
 def local_classify(regions, page=None):

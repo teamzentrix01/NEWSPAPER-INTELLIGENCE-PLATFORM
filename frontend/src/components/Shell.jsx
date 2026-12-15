@@ -13,6 +13,7 @@ import {
   LogOut,
   Newspaper,
   ScanSearch,
+  Tags,
   UserRound,
   X,
 } from "lucide-react";
@@ -91,6 +92,7 @@ export default function Shell({ children }) {
     ["/upload", "Upload newspaper", FileUp],
     ["/viewer", "Page viewer", ScanSearch],
     ["/ads", "Ads & companies", Building2],
+    ["/category-master", "Category Master", Tags],
     ["/history", "My uploads", HistoryIcon],
   ];
   return (
@@ -104,7 +106,7 @@ export default function Shell({ children }) {
           <div className="sideLabel">Workspace</div>
           <nav aria-label="Main navigation" className="sideNav">
             {navItems.map(([url, title, Icon]) => (
-              <Link key={url} href={url} aria-current={pathname === url ? "page" : undefined}>
+              <Link key={url} href={url} title={title} aria-label={title} aria-current={pathname === url ? "page" : undefined}>
                 <Icon size={18} /> <span>{title}</span>
               </Link>
             ))}

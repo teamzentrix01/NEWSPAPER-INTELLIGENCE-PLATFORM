@@ -9,6 +9,21 @@ from app import ad_intelligence, report
 
 
 class AdIntelligenceTest(unittest.TestCase):
+    def test_issue_fields_from_masthead_only_when_missing(self):
+        from app.ingest import issue_metadata
+        header = "हिन्दी समाचार पत्र\nअंक\n: 40 मुरादाबाद\nशुक्रवार27 नवम्बर2026"
+        self.assertEqual(issue_metadata({}, header), {
+            "edition": "मुरादाबाद", "publication_date": date(2026, 11, 27)})
+        self.assertEqual(issue_metadata({"edition": "Delhi", "publication_date": date.today()}, header), {})
+        self.assertEqual(issue_metadata({"name": "Daily 31 Feb 2026"}, ""), {})
+
+    def test_diagnostic_client_not_qualification(self):
+        info = ad_intelligence.enrich_advertisement(
+            "MBBS, DMRD\nSenior Consultant Radiologist\nVISION DIAGNOSTIC CENTRE", 180, 220)
+        self.assertEqual(info["advertiser"], "VISION DIAGNOSTIC CENTRE")
+        self.assertEqual(info["primary_category"], "Healthcare")
+        self.assertEqual(info["sub_category"], "Diagnostics & Imaging")
+
     def test_client_and_category_from_bank_notice(self):
         text = (
             "State Bank of India\n"

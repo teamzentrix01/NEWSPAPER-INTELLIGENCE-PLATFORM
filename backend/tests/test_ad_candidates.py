@@ -5,6 +5,32 @@ from app import ad_candidates, ad_decision, intelligence
 
 
 class AdCandidatesTest(unittest.TestCase):
+    def test_scan_display_requires_commercial_copy_and_keeps_footer(self):
+        from app.extract import _panel_ads
+        from app.ad_intelligence import extract_client_name
+
+        image = Image.new("RGB", (600, 800), "white")
+        ImageDraw.Draw(image).rectangle((30, 95, 570, 670), fill="#bb3322")
+        meta = {"width": 600, "height": 800}
+        blocks = [
+            dict(bbox=[45, 12, 550, 40], text="Daily publication", kind="text", confidence=.9),
+            dict(bbox=[310, 140, 470, 190], text="Furniture", kind="text", confidence=.9),
+            dict(bbox=[58, 720, 540, 770], text="Woodcraft\nby Local\nwww.woodcraft.com\n9876543210",
+                 kind="text", confidence=.9),
+            dict(bbox=[420, 190, 460, 275], text="%", kind="text", confidence=.9),
+            dict(bbox=[330, 200, 418, 300], text="25", kind="text", confidence=.9),
+            dict(bbox=[310, 310, 500, 360], text="तक की छूट", kind="text", confidence=.9),
+        ]
+        pg = dict(method="ocr")
+        ads = list(_panel_ads(None, {}, pg, image, blocks, meta))
+        self.assertEqual(len(ads), 1)
+        self.assertNotIn("Daily publication", ads[0]["text"])
+        self.assertEqual(extract_client_name(ads[0]["text"])[0], "Woodcraft")
+        self.assertGreater(ads[0]["bbox"][3], 760)
+        self.assertEqual(list(_panel_ads(None, {}, pg, image, blocks[:2] + blocks[3:], meta)), [])
+        blocks[1]["text"] = "A reporter said furniture prices rose 25% after a discount"
+        self.assertEqual(list(_panel_ads(None, {}, pg, image, blocks, meta)), [])
+
     def test_image_heavy_visual_candidate_becomes_ad(self):
         decision = ad_decision.is_advertisement_candidate(
             "",

@@ -398,7 +398,8 @@ body { background: var(--bg); }
   .sideNav { display: flex; width: 100%; justify-content: space-around; gap: 3px; }
   .sideNav a { flex: 1; justify-content: center; flex-direction: column; gap: 3px; padding: 7px 3px; border-radius: 8px; font-size: .6rem; line-height: 1.1; }
   .sideNav a svg { width: 17px; height: 17px; }
-  .sideNav a span { display: block; max-width: 68px; overflow: hidden; text-align: center; text-overflow: ellipsis; white-space: nowrap; }
+  .sideNav a { min-width: 0; }
+  .sideNav a span { display: block; width: 100%; min-height: 2.2em; text-align: center; overflow-wrap: anywhere; }
   .appMain { padding-bottom: 64px; }
   .topinner { padding-block: 11px; }
   .eyebrow, .contextDivider { display: none; }

@@ -17,6 +17,7 @@ Install dependencies and update the schema when needed:
 ```powershell
 python -m pip install --upgrade pip
 pip install -r requirements.txt
+python -m app.scan_ocr
 alembic upgrade head
 ```
 
@@ -44,6 +45,22 @@ If PowerShell blocks environment activation, invoke the same environment directl
 
 ## Extraction and AI settings
 
+### Advertisement category library
+
+Open **Category Master** in the sidebar to browse 143 built-in topics and any topics your organization has added. Expand a row to see its subcategories and keywords. Search in Hindi or English across names, categories, keywords and ad types. The server returns one page of 10, 25, 50 or 100 topics at a time.
+
+Admins and analysts can use **Add topic** to enter a topic name, a primary category, an ad type and one or more subcategories. Separate keywords with commas or new lines. Saved topics appear first and apply to subsequent page analyses in the same organization, including jobs running in separate workers. Viewers have read-only access.
+
+Run `alembic upgrade head` before deploying. Migration `0006` seeds the shared defaults from `app/ad_topics.json`. The authenticated `GET /api/ad-categories?q=school&offset=0&limit=10` endpoint returns `topics`, `total`, `offset`, `limit` and `ad_types`. The add form uses `POST /api/ad-categories`. Custom topics are stored in the database and require no restart.
+
+`app/ad_decision.py` checks the matched topic alongside layout, branding, direct contacts, offers, calls to action, signatures, formal notice language and reporting cues. Topic matches alone do not create ads. The winning category, subcategory and ad type fill columns 12 through 14 in the existing 15-column register. Uploads already processed keep their saved rows until rechecked.
+
+Run `python -m unittest tests.test_flow tests.test_ad_master tests.test_ad_decision tests.test_ad_intelligence` to check both languages, negative cases and the upload-to-Excel flow.
+
+Automatic outlines require promotional text, a service or business listing with contact details, or a paid notice. Photos, colored panels and model scores can propose regions for inspection. A proposal needs supporting text inside the region before it appears in the viewer and register. Image-only branding and hard-to-read ads can be missed.
+
+To preview fresh local detection on a completed upload, run `python -m tools.recheck_ads <newspaper-id>` from the backend directory with its virtual environment active. Check the proposed names and boundaries. To apply the preview, repeat the command with `--apply <old-count> <new-count>` using the two counts it printed. This hides the previous automatic detections for that upload, keeps their history, and preserves reviewed and manually edited ads. The tool leaves news and the original upload in place.
+
 PyMuPDF supplies native text, spatial blocks, page renders and crops. PaddleOCR is the OCR fallback for scanned pages; the first OCR run may download its recognition models. Set `PADDLEOCR_LANG` to a supported PaddleOCR language code when processing another primary language. Tune `NATIVE_MIN_CHARS`, `MAX_PDF_MB`, `MAX_PAGES` and `PAGES_PER_TASK` as needed. A whitespace-based reading-order algorithm processes text columns. Scan quality, complex ad boundaries and unusual layouts need validation on representative newspapers.
 
 For separate newspaper block boundaries, set `YOLO_MODEL` to a trained Ultralytics YOLO `.pt` layout model. YOLO boxes become individual content blocks and OCR text is assigned to the smallest containing box. Optional settings are `YOLO_CONFIDENCE`, `YOLO_IOU`, and comma-separated `YOLO_CLASSES`. The model must be trained with separate block annotations; a generic pretrained object-detection model will not reliably split newspaper text columns.
@@ -53,6 +70,23 @@ Configure `AI_BASE_URL`, `AI_MODEL` and `AI_API_KEY` for a multimodal chat-compl
 `RENDER_MAX_PX` controls the longest dimension of each viewer page image (default `2600`); it affects both the saved page render and OCR input, so verify OCR quality on representative scans before lowering it. OCR uses the existing process-local PaddleOCR model and passes PyMuPDF's RGB pixel buffer directly to inference to avoid a PNG/PIL/NumPy round trip. Calls to a shared model are serialized for safety. Native text remains the first route; pdfplumber and PaddleOCR are only used when native text is unusable.
 
 `LOCAL_WORKER_ENABLED` defaults to `1` and runs the built-in in-process queue worker. Set it to `0` for API-only/test processes where jobs are managed separately. The worker's polling loop now shuts down with the FastAPI lifespan.
+
+### Fast Hindi and English OCR
+
+For Hindi newspapers with legacy font encodings, install the fast Tesseract models once from the backend directory. These files are local to each installation.
+
+```powershell
+New-Item -ItemType Directory -Force data/tessdata
+foreach ($lang in 'hin','eng') {
+    Invoke-WebRequest -UseBasicParsing -Uri "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/4.1.0/$lang.traineddata" -OutFile "data/tessdata/$lang.traineddata"
+}
+```
+
+Set `OCR_TESSDATA_DIR` to use an existing model directory. Without a Tesseract executable, PyMuPDF reads ad crops using the same models. Its OCR lines have no confidence scores. Set `AD_OCR_ENGINE=paddle` to use PaddleOCR for ad crops.
+
+With PostgreSQL, Windows defaults to at most two page workers. Set `PAGE_WORKERS=1` for sequential processing on low-memory machines. After an interruption, the dispatcher checks for expired three-minute leases and skips jobs with locked steps. Queued uploads take priority over interrupted jobs. Completed steps are retained.
+
+When a new file or URL upload is accepted, it cancels the same user's queued and running newspaper jobs in that organization. The worker checks for cancellation while OCR runs and stops the job's child processes. Cancelled jobs remain visible in history and cannot resume automatically or through retry. Completed newspapers, scheduled imports, exports and other users' jobs are unaffected.
 
 ### Processing metrics
 
@@ -101,7 +135,13 @@ The integration suite migrates a temporary SQLite database and uses private temp
 
 For an isolated, repeatable single-PDF run that leaves the configured database and asset store untouched, run `python tools/benchmark_pipeline.py path/to/sample.pdf --repeat 3`. Each repetition creates a temporary SQLite database and asset directory, processes the same PDF, generates the XLSX report, and reports wall time, peak working set, per-stage timings, report query count, extraction methods, and output counts. For an apples-to-apples comparison, use the same Python environment, machine, PDF, and repetition count on both revisions. OCR accuracy requires annotated scans; compare those separately with `python -m app.benchmark ORGANIZATION_UUID annotations.json`.
 
-The current local asset set only provides one four-page, native-searchable sample. Its benchmark checks that ad/news counts stay stable and exercises report generation, but it cannot measure PaddleOCR speed/accuracy, mixed Hindi/English scans, small-ad recall, or GPU behavior. Page processing remains serial because extraction and classification currently run inside write transactions and a single PaddleOCR model is shared; adding page-level concurrency before separating those writes or validating scan memory could increase lock contention or inference risk.
+### Scanned Hindi and English newspapers
+
+Run `python -m app.scan_ocr` once to download and verify two PP-OCRv5 ONNX models in `data/ocr-models/`. Page pixels stay local. With `PADDLEOCR_LANG=hi` the worker reads image-only scans using RapidOCR. Missing models, an inference failure or an empty result use PaddleOCR. Set `SCAN_OCR_ENGINE=paddle` to force that path. Selectable PDF text and the legacy font recovery path remain independent.
+
+PostgreSQL workers check available RAM before starting multiple OCR processes. SQLite uses a single writer. `PAGE_WORKERS` and `OCR_CPU_THREADS` override the automatic limits. Avoid increasing both together on a laptop.
+
+An identical page render from the same uploader and organization can reuse the original text blocks if dimensions and OCR settings match. Each upload gets fresh page IDs, analysis, ad crops and register rows. Set `OCR_REUSE=0` for cold benchmarks. The job endpoint exposes `extracted` for pages read and `done` for pages fully analyzed. Page metrics include the OCR engine, reuse flag when applicable, and stage timings.
 
 Use a clean test organization for each throughput run. Set `BENCHMARK_TOKEN` to its analyst bearer token and run `python tools/load_workload.py path/to/representative_pdfs`. It submits 5–50 PDFs and reports completed pages, elapsed time, throughput and errors. Extraction runs capture provider token usage when returned. Apply your provider's billing rates for a deployment cost estimate.
 

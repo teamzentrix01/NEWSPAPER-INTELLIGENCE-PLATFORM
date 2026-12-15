@@ -7,27 +7,12 @@ from io import BytesIO
 
 from PIL import Image, ImageStat
 
+from . import ad_master
+
 # PDF user space: 1 point = 1/72 inch; 1 inch = 2.54 cm.
 PT_TO_CM = 2.54 / 72
 
-PRIMARY_CATEGORIES = [
-    "Education",
-    "Government / PSU",
-    "Banking & Finance",
-    "Corporate / Conglomerate",
-    "Real Estate",
-    "Healthcare",
-    "Automotive",
-    "Retail",
-    "Consumer Goods",
-    "Technology",
-    "Spiritual / CSR & Tribute",
-    "Legal / Insolvency",
-    "Recruitment",
-    "Entertainment",
-    "Public Awareness",
-    "Other",
-]
+PRIMARY_CATEGORIES = ad_master.PRIMARY_CATEGORIES
 
 MASTHEAD_NOISE = re.compile(
     r"\b(?:financial express|times of india|hindustan times|the hindu|"
@@ -39,7 +24,8 @@ MASTHEAD_NOISE = re.compile(
 ORG_SUFFIX = (
     r"(?:limited|ltd\.?|llp|pvt\.?\s*ltd\.?|private\s+limited|inc\.?|corp\.?|"
     r"corporation|authority|bank|finance|university|institute|college|"
-    r"hospital|foundation|ministry|department|commission|board)"
+    r"school|academy|jewellers|jewelry|motors|salon|restaurant|electronics|travels|clinic|hospital|foundation|ministry|department|commission|board|diagnostic(?:s)?\s+cent(?:re|er)|"
+    r"हॉस्पिटल|अस्पताल|डायग्नोस्टिक|क्लिनिक|विद्यालय|महाविद्यालय|ज्वेलर्स|स्कूल|एकेडमी|मोटर्स|ट्रैवल्स|इलेक्ट्रॉनिक्स)"
 )
 
 COMPANY_LINE = re.compile(
@@ -50,147 +36,6 @@ COMPANY_LINE = re.compile(
 BOOKING_SIZE = re.compile(
     r"\b(\d{1,3}(?:\.\d+)?)\s*[x×X]\s*(\d{1,3}(?:\.\d+)?)\b"
 )
-
-CATEGORY_RULES = [
-    (
-        "Education",
-        "Higher Education / Management Admissions",
-        "education",
-        re.compile(
-            r"\b(?:admission|admissions?|university|institute|mba|b\.?tech|college|"
-            r"campus|semester|enrol(?:l)?ment|scholarship)\b|प्रवेश|विश्वविद्यालय|कॉलेज",
-            re.I,
-        ),
-    ),
-    (
-        "Recruitment",
-        "Recruitment / Internship",
-        "recruitment",
-        re.compile(
-            r"\b(?:recruitment|vacanc(?:y|ies)|walk[\s-]?in|hiring|internship|"
-            r"job opening|cadre officer|apply online)\b|भर्ती|रिक्ति",
-            re.I,
-        ),
-    ),
-    (
-        "Legal / Insolvency",
-        "Personal Guarantor",
-        "public_notice",
-        re.compile(
-            r"\b(?:insolvency|nclat|nclt|ibc|liquidator|personal guarantor|"
-            r"resolution professional)\b",
-            re.I,
-        ),
-    ),
-    (
-        "Banking & Finance",
-        "SARFAESI Demand / NPA Notice",
-        "public_notice",
-        re.compile(
-            r"\b(?:sarfaesi|npa|demand notice|secured creditor|auction notice|"
-            r"pledged gold|immovable property auction)\b",
-            re.I,
-        ),
-    ),
-    (
-        "Banking & Finance",
-        "Banking & Finance",
-        "display",
-        re.compile(
-            r"\b(?:bank|finance|loan|emi|interest rate|mutual fund|insurance|"
-            r"hdfc|sbi|icici|axis)\b|बैंक|ऋण|बीमा",
-            re.I,
-        ),
-    ),
-    (
-        "Government / PSU",
-        "Tender Notice",
-        "tender",
-        re.compile(
-            r"\b(?:tender|e[\s-]?tender|rfp|expression of interest|psu|"
-            r"government of|ministry of|municipal)\b|निविदा|सरकार",
-            re.I,
-        ),
-    ),
-    (
-        "Government / PSU",
-        "Public Announcement",
-        "government_notification",
-        re.compile(
-            r"\b(?:public notice|public announcement|gazette|notification)\b|"
-            r"सार्वजनिक\s*सूचना",
-            re.I,
-        ),
-    ),
-    (
-        "Real Estate",
-        "Product Launch",
-        "real_estate",
-        re.compile(
-            r"\b(?:flat|apartment|villa|sq\.?\s*ft|real estate|property|"
-            r"housing|plot|builder)\b|फ्लैट|अपार्टमेंट|प्रॉपर्टी",
-            re.I,
-        ),
-    ),
-    (
-        "Healthcare",
-        "Product Launch",
-        "display",
-        re.compile(
-            r"\b(?:hospital|clinic|doctor|surgery|pharma|medical|health)\b|"
-            r"अस्पताल|चिकित्सा",
-            re.I,
-        ),
-    ),
-    (
-        "Automotive",
-        "Product Launch",
-        "display",
-        re.compile(
-            r"\b(?:car|bike|vehicle|automobile|dealer|showroom|mileage|ev)\b|"
-            r"गाड़ी|वाहन|शोरूम",
-            re.I,
-        ),
-    ),
-    (
-        "Retail",
-        "Product Launch",
-        "retail",
-        re.compile(
-            r"\b(?:sale|discount|offer|mall|store|shop now|buy now|festival offer)\b|"
-            r"छूट|ऑफर|बिक्री",
-            re.I,
-        ),
-    ),
-    (
-        "Technology",
-        "Product Launch",
-        "display",
-        re.compile(
-            r"\b(?:software|app|cloud|ai|smartphone|laptop|tech|digital)\b",
-            re.I,
-        ),
-    ),
-    (
-        "Spiritual / CSR & Tribute",
-        "Centenary Celebration",
-        "other",
-        re.compile(
-            r"\b(?:tribute|obituary|condolence|csr|temple|ashram|centenary)\b|"
-            r"श्रद्धांजलि|दिवंगत",
-            re.I,
-        ),
-    ),
-    (
-        "Entertainment",
-        "Product Launch",
-        "display",
-        re.compile(
-            r"\b(?:movie|film|cinema|concert|festival|streaming|ott)\b|फिल्म|सिनेमा",
-            re.I,
-        ),
-    ),
-]
 
 AD_TYPE_LABELS = {
     "display": "Display Ad",
@@ -206,6 +51,15 @@ AD_TYPE_LABELS = {
     "obituary": "Obituary",
     "legal_notice": "Legal Notice",
     "government_notification": "Government Notification",
+    "political": "Political Ad",
+    "greeting": "Greeting Ad",
+    "tribute": "Tribute",
+    "matrimonial": "Matrimonial Ad",
+    "auction": "Auction Notice",
+    "financial_notice": "Financial Notice",
+    "lost_found": "Lost & Found Ad",
+    "promotional": "Promotional Ad",
+    "corporate": "Corporate Ad",
     "other": "Other",
 }
 
@@ -223,16 +77,41 @@ def extract_client_name(text):
     """Best-effort advertiser from OCR/native text without inventing a name."""
     if not text or not text.strip():
         return None, 0.0
+    renamed = re.search(r"बदलकर\s+([\u0900-\u0963 ]+(?:\s+[\u0900-\u0963]+){0,3})\s+[A-Z]{2,}", text)
+    if renamed and "नाम" in text:
+        return normalize_client_name(renamed[1]), .7
+    signed = re.search(
+        r"^\s*(?:निवेदक|सौजन्य(?: से)?|प्रेषक|आयोजक|जारीकर्ता|issued by|sponsored by|organised by|organized by)"
+        r"[ \t:–—-]+([^\n,।|:]{3,70})", text, re.I | re.M,
+    )
+    if signed and not re.search(r"\d{5}|@|https?://", signed[1]) and sum(c.isalpha() for c in signed[1]) >= 3:
+        return normalize_client_name(signed[1]), .85
     lines = [line.strip(" .-–—|") for line in text.splitlines() if line.strip()]
+    # A standalone logo matching the printed website is stronger evidence
+    # than the names of financing partners or local dealers in the footer.
+    for domain in re.findall(r"www\.([a-z0-9-]{4,})\.", text, re.I):
+        for line in lines:
+            if line.casefold() == domain.casefold():
+                return line, .9
     candidates = []
-    for line in lines[:8]:
+    for line in lines[:16]:
         if len(line) < 3 or len(line) > 90:
             continue
         if MASTHEAD_NOISE.search(line):
             continue
+        # Names of landmarks in an address are not the advertiser.
+        if re.search(r"\b(?:near|opposite|behind|address|beside)\b|निकट|के पास|के सामने|पता\s*[:.]", line, re.I):
+            continue
         if re.fullmatch(r"[\d\s.,/:%\-]+", line):
             continue
         if BOOKING_SIZE.fullmatch(line.replace(" ", "")):
+            continue
+        if re.fullmatch(r"emergency|public notice|legal notice|tender notice|notice|"
+                        r"admissions? open|special offer|call now|apply now|contact us", line, re.I):
+            continue
+        if re.search(r"\b(?:MBBS|DMRD|MD|BDS|DNB|MDS|Consultant|Radiologist)\b", line, re.I):
+            continue
+        if sum(c.isalpha() for c in line) < 3:
             continue
         score = 0.55
         if re.search(ORG_SUFFIX, line, re.I):
@@ -244,10 +123,7 @@ def extract_client_name(text):
         if score >= 0.62:
             candidates.append((score, line))
     if not candidates:
-        # Fall back to first non-noise headline-like token sequence.
-        for line in lines[:3]:
-            if not MASTHEAD_NOISE.search(line) and 3 <= len(line) <= 80:
-                return normalize_client_name(line), 0.45
+        # Never assign a phone, qualification or random OCR fragment as a company.
         return None, 0.0
     candidates.sort(key=lambda item: (-item[0], len(item[1])))
     score, name = candidates[0]
@@ -263,15 +139,15 @@ def parse_booking_size(text):
 
 def classify_ad_content(text):
     body = text or ""
-    for primary, sub, ad_type, pattern in CATEGORY_RULES:
-        if pattern.search(body):
-            return {
-                "primary_category": primary,
-                "sub_category": sub,
-                "ad_type": ad_type,
-                "notice_label": AD_TYPE_LABELS.get(ad_type, "Other"),
-                "confidence": 0.78,
-            }
+    topic = ad_master.match(body)
+    if topic:
+        return {
+            "primary_category": topic.primary,
+            "sub_category": topic.subcategory,
+            "ad_type": topic.ad_type,
+            "notice_label": AD_TYPE_LABELS[topic.ad_type],
+            "confidence": 0.78,
+        }
     words = len(body.split())
     if words and words <= 25:
         return {

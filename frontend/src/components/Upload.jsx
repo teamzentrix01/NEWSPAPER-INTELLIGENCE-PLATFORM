@@ -18,11 +18,15 @@ export default function Upload() {
     [retryNonce, setRetryNonce] = useState(0),
     ref = useRef(null);
   const [exportPaper, exportMessage, exportBusy] = useExport();
+  const finished = job?.done || 0;
+  const extracted = job?.extracted ?? finished;
+  const total = job?.total || 0;
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
   function choose(f) {
     if (!f) return;
     setFile(f);
-    if (!form.name) setForm({ ...form, name: f.name.replace(/\.pdf$/i, "") });
+    if (!form.name || form.name === file?.name.replace(/\.pdf$/i, ""))
+      setForm({ ...form, name: f.name.replace(/\.pdf$/i, "") });
   }
   useEffect(() => {
     if (!jobId) return;
@@ -37,7 +41,7 @@ export default function Upload() {
         retryDelay = 4000;
         setMessage("");
         setJob(j);
-        if (!["failed", "completed"].includes(j.status))
+        if (!["failed", "completed", "cancelled"].includes(j.status))
           timer = setTimeout(poll, 4000);
       } catch (e) {
         if (!active) return;
@@ -73,9 +77,6 @@ export default function Upload() {
       return;
     }
     setBusy(true);
-    setJobId("");
-    setJob(null);
-    setPaperId("");
     setMessage("");
     try {
       const meta = {
@@ -108,7 +109,7 @@ export default function Upload() {
     <div className="space-y-5 max-w-3xl">
       <div>
         <h1 className="text-xl font-bold">Upload or ingest</h1>
-        <p className="mu text-sm">PDF upload or permitted e-newspaper URL</p>
+        <p className="mu text-sm">Once a new upload is accepted, processing stops for your earlier uploads in this workspace.</p>
       </div>
       <div className="card p-5 space-y-4">
         <div className="flex gap-2">
@@ -266,15 +267,24 @@ export default function Upload() {
           <small className="mu break-all">{jobId}</small>
           <progress
             className="w-full accent-indigo-600"
-            value={job?.status === "processing" && !job.done ? undefined : job?.done || 0}
-            max={job?.total || 1}
+            aria-label="Page reading and ad analysis"
+            value={total ? extracted + finished : undefined}
+            max={2 * total || 1}
           />
-          <p className="text-sm">
-            {job?.done || 0} of {job?.total || 0} pages ·{" "}
-            {job?.stage === "parallel" && job.status === "processing" ? "Analyzing pages in parallel" : job?.status === "processing" && job.total && job.done < job.total
-              ? (job.stage === "extract" ? "Analyzing blocks and ads on page " : "Reading text and layout on page ") + (job.done + 1)
-              : job?.stage || "ingest"}
+          <p className="text-sm" aria-live="polite">
+            {total ? `Text read on ${extracted} of ${total} pages · Ad analysis complete on ${finished} of ${total}`
+              : job?.stage || "Preparing newspaper"}
           </p>
+          {job?.status === "processing" && total > finished && (
+            <p className="mu text-sm">
+              {job.stage === "parallel" ? "Reading and checking pages in parallel…"
+                : extracted > finished ? `Checking ads on page ${finished + 1}…`
+                : `Reading text and layout on page ${finished + 1}…`}
+            </p>
+          )}
+          {job?.status === "cancelled" && (
+            <p role="status">Processing stopped because you started a newer upload.</p>
+          )}
           {job?.status === "failed" && job.errors?.at(-1) && (
             <p role="alert">{job.errors.at(-1).message}</p>
           )}
@@ -300,10 +310,11 @@ export default function Upload() {
             </button>
           )}
           {job?.status === "completed" && (
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               <Link className="btn pri" href={"/viewer?paper=" + paperId}>
                 Open page viewer
               </Link>
+              <Link className="btn sec" href={"/ads?paper=" + paperId}>View ad register</Link>
               <button
                 className="btn sec"
                 disabled={exportBusy}

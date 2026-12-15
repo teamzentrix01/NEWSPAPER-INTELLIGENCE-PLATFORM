@@ -5,6 +5,51 @@ from app import intelligence
 
 
 class ContractTest(unittest.TestCase):
+    def test_scan_fast_path_uses_full_render_and_preserves_display_coordinates(self):
+        import pymupdf
+        from types import SimpleNamespace
+        from app import extract
+
+        with pymupdf.open() as doc:
+            page = doc.new_page(width=120, height=180)
+            blank = page.get_pixmap()
+            page.insert_image(page.rect, pixmap=blank)
+            page.set_rotation(90)
+            pix = page.get_pixmap(matrix=pymupdf.Matrix(2, 2))
+            with patch("app.scan_ocr.enabled", return_value=True), \
+                 patch("app.scan_ocr.reader") as reader, \
+                 patch("app.extract.get_paddle_ocr") as fallback:
+                reader.return_value.return_value = SimpleNamespace(
+                    boxes=[[[40, 20], [110, 20], [110, 70], [40, 70]]],
+                    txts=("नाम परिवर्तन",), scores=(.95,),
+                )
+                items, method = extract.regions(page, pix)
+                self.assertEqual(method, "ocr")
+                self.assertEqual(items, [([20, 10, 55, 35], "नाम परिवर्तन", .95)])
+                self.assertEqual(reader.return_value.call_args.args[0].shape, (240, 360, 3))
+                fallback.assert_not_called()
+                reader.return_value.return_value = SimpleNamespace(txts=None)
+                fallback.return_value.predict.return_value = [{"rec_texts": ["recovered"],
+                    "rec_scores": [.9], "rec_polys": [[[8, 8], [48, 8], [48, 24], [8, 24]]]}]
+                self.assertEqual(extract.regions(page, pix)[0], [([4, 4, 24, 12], "recovered", .9)])
+
+    def test_low_memory_bounds_scanned_workers_without_disabling_native_parallelism(self):
+        from unittest.mock import Mock
+        from app.worker import _scan_workers
+
+        pdf = [Mock(), Mock()]
+        pdf[0].get_text.return_value = "Searchable"
+        pdf[1].get_text.return_value = ""
+        pages = [{"number": 1}, {"number": 2}]
+        with patch.dict(os.environ, {"PAGE_WORKERS": ""}), patch("psutil.virtual_memory") as memory:
+            memory.return_value.available = 1024**3
+            self.assertEqual(_scan_workers(pdf, pages, 2), 1)
+            memory.return_value.available = 6 * 1024**3
+            self.assertEqual(_scan_workers(pdf, pages, 2), 2)
+            pdf[1].get_text.return_value = "Also searchable"
+            memory.return_value.available = 1024**3
+            self.assertEqual(_scan_workers(pdf, pages, 2), 2)
+
     def test_offline_ad_evidence(self):
         regions = [
             {"kind": "image", "text": "", "bbox": [0, 0, 40, 40]},

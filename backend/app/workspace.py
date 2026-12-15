@@ -55,7 +55,7 @@ def register(app, auth, scoped):
             ).group_by(articles.c.category)
             result.update(dict(c.execute(by_category).all()))
             result["advertisement"] = c.scalar(select(func.count()).select_from(ads).where(
-                ads.c.org_id == oid, ads.c.paper_id == str(pid)
+                ads.c.org_id == oid, ads.c.paper_id == str(pid), ads.c.status != "deleted"
             ))
         return result
 
@@ -81,11 +81,14 @@ def register(app, auth, scoped):
         with engine.connect() as c:
             counts={}
             for k,t in (("newspapers",papers),("articles",articles),("advertisements",ads),("companies",companies)):
-                base=select(func.count()).select_from(t).where(t.c.org_id==oid)
+                scope = t.c.org_id == oid
+                if t is ads:
+                    scope &= ads.c.status != "deleted"
+                base=select(func.count()).select_from(t).where(scope)
                 counts[k]=c.scalar(base)
                 if k in ("articles","advertisements"):
                     day=func.date(t.c.created_at)
-                    daily=c.execute(select(day,func.count()).where(t.c.org_id==oid,day>=first).group_by(day))
+                    daily=c.execute(select(day,func.count()).where(scope,day>=first).group_by(day))
                     for d,n in daily:
                         if str(d) in dates: activity[dates.index(str(d))][k]=n
             counts["reviews"]=c.scalar(select(func.count()).select_from(reviews).where(reviews.c.org_id==oid,reviews.c.status=="needs_review"))
